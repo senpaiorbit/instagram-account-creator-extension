@@ -1,0 +1,478 @@
+"""Playwright signup flow for Instagram, driven through Lightpanda's CDP server."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import random
+import re
+import string
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Awaitable, Callable
+
+import pyotp
+from playwright.async_api import Page
+
+from mailtm import MailTM, Mailbox
+
+SIGNUP_URL = "https://www.instagram.com/accounts/signup/email/"
+TWOFA_URL = "https://accountscenter.instagram.com/password_and_security/two_factor/?theme=dark&entry_point=app_settings"
+BIRTHDAY = "1993-05-15"
+FULL_NAME = "Alex Morgan"
+
+SUCCESS_MARKERS = (
+    "you're all set",
+    "you’re all set",
+    "welcome to instagram",
+    "set up extra protection",
+    "choose how to confirm",
+    "get your code from your authentication app",
+)
+CODE_REJECTED = re.compile(
+    r"confirmation code you entered is invalid or has expired|"
+    r"please make sure you entered your confirmation code correctly|"
+    r"confirmation code[^.]{0,40}(?:invalid|expired)|code[^.]{0,40}invalid or has expired",
+    re.I,
+)
+HUMAN_WALL = re.compile(
+    r"confirm (?:that )?you(?:'|’)?re human|confirm (?:that )?you are human|"
+    r"help us confirm you|let us know you(?:'|’)?re human|verify you(?:'|’)?re human",
+    re.I,
+)
+
+
+class RetryFlow(Exception):
+    def __init__(self, reason: str, keep_cookies: bool = False) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.keep_cookies = keep_cookies
+
+
+@dataclass
+class Account:
+    email: str = ""
+    username: str = ""
+    password: str = ""
+    full_name: str = FULL_NAME
+    birthday: str = BIRTHDAY
+    twofa_secret: str = ""
+    attempts: int = 0
+    extra: dict = field(default_factory=dict)
+
+    def as_json(self) -> dict:
+        data = {
+            "email": self.email,
+            "username": self.username,
+            "password": self.password,
+            "fullName": self.full_name,
+            "birthday": self.birthday,
+            "twofaSecret": self.twofa_secret,
+            "twofaKey": " ".join(self.twofa_secret[i:i + 4] for i in range(0, len(self.twofa_secret), 4)),
+            "createdAt": __import__("datetime").datetime.utcnow().isoformat() + "Z",
+        }
+        data.update(self.extra)
+        return data
+
+
+def random_password() -> str:
+    chars = string.ascii_letters + string.digits
+    return "Ig" + "".join(random.choice(chars) for _ in range(11))
+
+
+def random_username() -> str:
+    first = ["sunny", "quiet", "brave", "cosmic", "lucky", "misty", "rapid", "silver", "urban", "vivid", "wild", "amber", "noble", "frost", "nova", "cedar"]
+    second = ["otter", "tiger", "comet", "river", "pixel", "falcon", "cedar", "ember", "koala", "lynx", "orbit", "panda", "raven", "wolf", "yeti", "heron"]
+    return random.choice(first) + random.choice(second) + str(100 + random.randrange(900))
+
+
+class InstagramSignup:
+    def __init__(
+        self,
+        page: Page,
+        notify: Callable[[str], Awaitable[None]] | None = None,
+        max_retries: int = 5,
+        account_dir: Path | None = None,
+    ) -> None:
+        self.page = page
+        self.mail = MailTM()
+        self.notify = notify or (lambda _: asyncio.sleep(0))
+        self.max_retries = max(1, min(20, max_retries))
+        self.account_dir = account_dir or Path("/tmp/instagram-accounts")
+        self.account = Account()
+        self.mailbox: Mailbox | None = None
+        self.stop = asyncio.Event()
+        self.code_tried = False
+        self.initial_submitted = False
+        self.attempt = 0
+
+    async def log(self, message: str) -> None:
+        print(message, flush=True)
+        try:
+            await self.notify(message)
+        except Exception:
+            pass
+
+    async def body_text(self) -> str:
+        try:
+            value = await self.page.evaluate("() => (document.body && (document.body.innerText || document.body.textContent)) || ''")
+        except Exception:
+            value = ""
+        return re.sub(r"\s+", " ", value or "").strip().lower()
+
+    async def click(self, *labels: str, exact: bool = True) -> bool:
+        return bool(
+            await self.page.evaluate(
+                """({labels, exact}) => {
+                    const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+                    const wanted = labels.map(norm);
+                    const nodes = Array.from(document.querySelectorAll(
+                        'button, a, [role="button"], [role="option"], [role="menuitem"], input[type="submit"], div, span, label'
+                    ));
+                    for (const el of nodes) {
+                        if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+                        const box = el.getBoundingClientRect();
+                        if (box.width < 2 || box.height < 2) continue;
+                        const text = norm(el.innerText || el.textContent || el.value || '');
+                        if (!text || text.length > 120) continue;
+                        const hit = exact ? wanted.includes(text) : wanted.some((w) => text.includes(w));
+                        if (!hit) continue;
+                        try { el.scrollIntoView({block: 'center'}); } catch (e) {}
+                        for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+                            try {
+                                const Ctor = type.startsWith('pointer') ? PointerEvent : MouseEvent;
+                                el.dispatchEvent(new Ctor(type, {bubbles: true, cancelable: true, pointerId: 1, isPrimary: true}));
+                            } catch (e) {}
+                        }
+                        try { el.click(); } catch (e) { el.dispatchEvent(new MouseEvent('click', {bubbles: true})); }
+                        return true;
+                    }
+                    return false;
+                }""",
+                {"labels": list(labels), "exact": exact},
+            )
+        )
+
+    async def input_info(self, kind: str) -> dict:
+        return await self.page.evaluate(
+            """(kind) => {
+                const visible = (el) => {
+                    if (!el || !el.isConnected) return false;
+                    const r = el.getBoundingClientRect();
+                    return r.width > 2 && r.height > 2;
+                };
+                const inputs = Array.from(document.querySelectorAll('input')).filter(visible);
+                const byAttr = (selector) => inputs.find((el) => el.matches(selector));
+                let el = null;
+                if (kind === 'email') {
+                    el = byAttr('input[type="email"], input[name="email"], input[name="emailOrPhone"], input[autocomplete="email"]')
+                        || inputs.find((x) => /email|mobile|phone/i.test([x.getAttribute('aria-label'), x.placeholder, x.name].join(' ')))
+                        || inputs.find((x) => x.type !== 'password' && x.type !== 'search' && x.type !== 'date');
+                } else if (kind === 'password') {
+                    el = byAttr('input[type="password"], input[name="password"]');
+                } else if (kind === 'code') {
+                    el = byAttr('input[name="email_confirmation_code"], input[name="confirmation_code"], input[autocomplete="one-time-code"]')
+                        || inputs.find((x) => /confirmation|code|one-time/i.test([x.getAttribute('aria-label'), x.placeholder, x.name, x.autocomplete].join(' ')));
+                } else if (kind === 'name') {
+                    el = byAttr('input[name="full_name"], input[name="name"]')
+                        || inputs.find((x) => /full name|^name$/i.test([x.getAttribute('aria-label'), x.placeholder].join(' ')));
+                } else if (kind === 'username') {
+                    el = byAttr('input[name="username"], input[aria-label*="username" i]');
+                } else if (kind === 'birthday') {
+                    el = byAttr('input[type="date"]')
+                        || inputs.find((x) => /birthday|date of birth/i.test([x.getAttribute('aria-label'), x.placeholder].join(' ')))
+                        || (inputs.length >= 3 ? inputs[2] : null);
+                } else if (kind === 'device') {
+                    el = inputs.find((x) => /device|name/i.test([x.getAttribute('aria-label'), x.placeholder].join(' ')));
+                }
+                if (!el) return {found: false, value: '', type: '', maxLength: 0};
+                return {found: true, value: el.value || '', type: el.type || '', maxLength: el.maxLength || 0};
+            }""",
+            kind,
+        )
+
+    async def set_input(self, kind: str, value: str) -> bool:
+        return bool(
+            await self.page.evaluate(
+                """({kind, value}) => {
+                    const visible = (el) => {
+                        if (!el || !el.isConnected) return false;
+                        const r = el.getBoundingClientRect();
+                        return r.width > 2 && r.height > 2;
+                    };
+                    const inputs = Array.from(document.querySelectorAll('input')).filter(visible);
+                    const byAttr = (selector) => inputs.find((el) => el.matches(selector));
+                    let el = null;
+                    if (kind === 'email') {
+                        el = byAttr('input[type="email"], input[name="email"], input[name="emailOrPhone"], input[autocomplete="email"]')
+                            || inputs.find((x) => /email|mobile|phone/i.test([x.getAttribute('aria-label'), x.placeholder, x.name].join(' ')))
+                            || inputs.find((x) => x.type !== 'password' && x.type !== 'search' && x.type !== 'date');
+                    } else if (kind === 'password') {
+                        el = byAttr('input[type="password"], input[name="password"]');
+                    } else if (kind === 'code') {
+                        el = byAttr('input[name="email_confirmation_code"], input[name="confirmation_code"], input[autocomplete="one-time-code"]')
+                            || inputs.find((x) => /confirmation|code|one-time/i.test([x.getAttribute('aria-label'), x.placeholder, x.name, x.autocomplete].join(' ')));
+                    } else if (kind === 'name') {
+                        el = byAttr('input[name="full_name"], input[name="name"]')
+                            || inputs.find((x) => /full name|^name$/i.test([x.getAttribute('aria-label'), x.placeholder].join(' ')));
+                    } else if (kind === 'username') {
+                        el = byAttr('input[name="username"], input[aria-label*="username" i]');
+                    } else if (kind === 'birthday') {
+                        el = byAttr('input[type="date"]')
+                            || inputs.find((x) => /birthday|date of birth/i.test([x.getAttribute('aria-label'), x.placeholder].join(' ')))
+                            || (inputs.length >= 3 ? inputs[2] : null);
+                    } else if (kind === 'device') {
+                        el = inputs.find((x) => /device|name/i.test([x.getAttribute('aria-label'), x.placeholder].join(' ')));
+                    }
+                    if (!el) return false;
+                    try { el.scrollIntoView({block: 'center'}); } catch (e) {}
+                    el.focus();
+                    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+                    setter.call(el, value);
+                    for (const type of ['input', 'change', 'blur']) el.dispatchEvent(new Event(type, {bubbles: true}));
+                    return true;
+                }""",
+                {"kind": kind, "value": value},
+            )
+        )
+
+    async def set_birthday(self) -> bool:
+        info = await self.input_info("birthday")
+        if info.get("found") and info.get("type") == "date":
+            return await self.set_input("birthday", BIRTHDAY)
+        if info.get("found"):
+            if await self.set_input("birthday", "05/15/1993"):
+                return True
+        if await self.click("Month", exact=True):
+            await asyncio.sleep(0.4)
+            await self.click("May", exact=True)
+            await self.click("Day", exact=True)
+            await asyncio.sleep(0.3)
+            await self.click("15", exact=True)
+            await self.click("Year", exact=True)
+            await asyncio.sleep(0.3)
+            await self.click("1993", exact=True)
+            return True
+        return False
+
+    async def wait_for_code(self) -> str:
+        if not self.mailbox:
+            return ""
+        code = await self.mail.wait_for_code(self.mailbox, timeout=90)
+        if code:
+            return code
+        await self.click("Resend", "Resend code", "I didn't get a code", "I didn’t get a code", exact=False)
+        return await self.mail.wait_for_code(self.mailbox, timeout=45)
+
+    async def initial_form(self) -> bool:
+        if self.initial_submitted:
+            return False
+        email = await self.input_info("email")
+        if not email.get("found"):
+            return False
+        await self.set_input("email", self.account.email)
+        await self.set_input("password", self.account.password)
+        await self.set_birthday()
+        self.initial_submitted = True
+        clicked = await self.click("Submit", "Sign up", "Next", "Continue", exact=True)
+        if not clicked:
+            await self.page.keyboard.press("Enter")
+        await asyncio.sleep(2.5)
+        return True
+
+    async def step(self) -> str | None:
+        text = await self.body_text()
+        if any(marker in text for marker in SUCCESS_MARKERS):
+            return "done"
+        if CODE_REJECTED.search(text):
+            raise RetryFlow("confirmation code rejected", keep_cookies=True)
+        if HUMAN_WALL.search(text):
+            raise RetryFlow("human verification wall")
+        if "/challenge" in self.page.url or "/suspended" in self.page.url:
+            raise RetryFlow("challenge page")
+
+        if await self.initial_form():
+            return None
+
+        code = await self.input_info("code")
+        if code.get("found"):
+            if self.code_tried:
+                raise RetryFlow("email code was not accepted")
+            self.code_tried = True
+            otp = await self.wait_for_code()
+            if not otp:
+                raise RetryFlow("OTP timeout")
+            await self.set_input("code", otp)
+            await asyncio.sleep(0.4)
+            if not await self.click("Continue", "Next", "Confirm", "Submit", exact=True):
+                await self.page.keyboard.press("Enter")
+            await asyncio.sleep(2)
+            if CODE_REJECTED.search(await self.body_text()):
+                raise RetryFlow("confirmation code rejected", keep_cookies=True)
+            return None
+
+        password = await self.input_info("password")
+        if password.get("found"):
+            await self.set_input("password", self.account.password)
+            await asyncio.sleep(0.3)
+            await self.click("Next", "Continue", "Submit", exact=True)
+            await asyncio.sleep(1.8)
+            return None
+
+        birthday = await self.input_info("birthday")
+        if birthday.get("found") and not birthday.get("value"):
+            await self.set_birthday()
+            await self.click("Next", "Continue", "Submit", exact=True)
+            await asyncio.sleep(1.8)
+            return None
+
+        name = await self.input_info("name")
+        if name.get("found"):
+            await self.set_input("name", self.account.full_name)
+            await self.click("Next", "Continue", exact=True)
+            await asyncio.sleep(1.8)
+            return None
+
+        username = await self.input_info("username")
+        if username.get("found"):
+            await self.set_input("username", self.account.username)
+            await asyncio.sleep(0.8)
+            if re.search(r"isn.?t available|not available|already (been )?taken|try another|unavailable", await self.body_text(), re.I):
+                self.account.username = random_username()
+                await self.set_input("username", self.account.username)
+                await asyncio.sleep(0.8)
+            await self.click("Next", "Continue", exact=True)
+            await asyncio.sleep(1.8)
+            return None
+
+        if "agree to instagram" in text or "terms and policies" in text:
+            await self.click("I agree", "Create account", "Sign up", "Continue", exact=True)
+            await asyncio.sleep(2)
+            return None
+
+        if await self.click("Next", "Continue", "I agree", "Agree", "Get started", "Confirm", "Done", exact=False):
+            await asyncio.sleep(1.5)
+            return None
+        return None
+
+    async def _attempt(self) -> Account:
+        await self.page.goto(SIGNUP_URL, wait_until="domcontentloaded", timeout=60000)
+        await asyncio.sleep(2.5)
+        for _ in range(60):
+            if self.stop.is_set():
+                raise RetryFlow("stopped")
+            if await self.step() == "done":
+                return self.account
+            await asyncio.sleep(1.2)
+        raise RetryFlow("signup step limit reached")
+
+    async def clear_browser(self, keep_cookies: bool = False) -> None:
+        if not keep_cookies:
+            try:
+                await self.page.context.clear_cookies()
+            except Exception:
+                pass
+        try:
+            await self.page.goto("about:blank", wait_until="domcontentloaded", timeout=15000)
+            await self.page.evaluate("() => { try { localStorage.clear(); sessionStorage.clear(); } catch (e) {} }")
+        except Exception:
+            pass
+
+    async def run(self) -> Account:
+        self.account_dir.mkdir(parents=True, exist_ok=True)
+        last_error = ""
+        for attempt in range(1, self.max_retries + 1):
+            self.attempt = attempt
+            self.code_tried = False
+            self.initial_submitted = False
+            self.account = Account(password=random_password(), username=random_username())
+            try:
+                self.mailbox = await self.mail.new_mailbox()
+                self.account.email = self.mailbox.email
+                await self.log(f"attempt {attempt}/{self.max_retries}: {self.account.email}")
+                await self._attempt()
+                await self.log("account created; setting up 2FA")
+                try:
+                    self.account.twofa_secret = await self.setup_2fa()
+                except Exception as exc:
+                    await self.log(f"2FA setup failed: {exc}")
+                path = self.account_dir / f"{self.account.username}.json"
+                path.write_text(json.dumps(self.account.as_json(), indent=2))
+                self.account.extra["jsonPath"] = str(path)
+                return self.account
+            except RetryFlow as exc:
+                if str(exc) == "stopped":
+                    raise
+                last_error = exc.reason
+                await self.log(f"retry: {exc.reason}")
+                if attempt >= self.max_retries:
+                    break
+                await self.clear_browser(keep_cookies=exc.keep_cookies)
+                await asyncio.sleep(2)
+            except Exception as exc:
+                last_error = str(exc)
+                await self.log(f"attempt error: {exc}")
+                if attempt >= self.max_retries:
+                    break
+                await self.clear_browser()
+                await asyncio.sleep(2)
+        raise RuntimeError(last_error or "signup failed")
+
+    async def setup_2fa(self) -> str:
+        await self.page.goto(TWOFA_URL, wait_until="domcontentloaded", timeout=60000)
+        await asyncio.sleep(4)
+        text = await self.body_text()
+        if "two-factor authentication is on" in text or "two-factor authentication is enabled" in text:
+            await self.log("2FA is on — turning it off before setup")
+            await self.turn_off_2fa()
+            await asyncio.sleep(2)
+        for _ in range(3):
+            if await self.click("Add", "Set up two-factor authentication", "Set up", "Get started", "Manage authentication", exact=False):
+                await asyncio.sleep(1.5)
+            if await self.click("Authentication app", "Authenticator app", exact=False):
+                await asyncio.sleep(1.5)
+            if await self.click("Add", "Set up", "Next", "Get started", exact=False):
+                await asyncio.sleep(1.5)
+            if await self.input_info("device").get("found"):
+                await self.set_input("device", "Instagram Account Creator")
+                await self.click("Next", "Continue", exact=True)
+                await asyncio.sleep(2)
+            secret = await self.find_secret()
+            if secret:
+                self.account.twofa_secret = secret
+                code = pyotp.TOTP(secret).now()
+                if await self.input_info("code").get("found"):
+                    await self.set_input("code", code)
+                    await self.click("Next", "Done", "Confirm", "Continue", exact=True)
+                    await asyncio.sleep(2)
+                text = await self.body_text()
+                if "two-factor authentication is on" in text or "set up" in text or "authentication app" in text:
+                    return secret
+            await self.click("Can't scan", "Can’t scan", "Enter key manually", "Set up manually", "Next", exact=False)
+            await asyncio.sleep(1.5)
+        return self.account.twofa_secret
+
+    async def turn_off_2fa(self) -> None:
+        for _ in range(3):
+            await self.click("Manage authentication", "Two-factor authentication", exact=False)
+            await asyncio.sleep(1)
+            await self.click("Authentication app", "Authenticator app", exact=False)
+            await asyncio.sleep(1)
+            await self.click("Remove", "Remove app", exact=False)
+            await asyncio.sleep(1)
+            await self.click("Remove", "Turn off", exact=False)
+            await asyncio.sleep(2)
+            if "two-factor authentication is off" in await self.body_text():
+                return
+
+    async def find_secret(self) -> str:
+        try:
+            html = await self.page.evaluate("() => document.body ? document.body.innerHTML : ''")
+            text = await self.page.evaluate("() => document.body ? (document.body.innerText || document.body.textContent) : ''")
+        except Exception:
+            return ""
+        match = re.search(r"otpauth://totp/[^?]*\?[^\"']*secret=([A-Z2-7]{16,64})", html or "", re.I)
+        if match:
+            return match.group(1).upper()
+        match = re.search(r"(?:setup key|secret key|manual key|authentication key|key)[^A-Z2-7]{0,80}([A-Z2-7]{16,64})", text or "", re.I)
+        return match.group(1).upper() if match else ""

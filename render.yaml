@@ -3,3 +3,16 @@ services:
     name: instagram-account-creator-extension
     buildCommand: ""
     staticPublishPath: ./site
+  - type: web_service
+    name: instagram-account-creator-bot
+    runtime: docker
+    plan: free
+    envVars:
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: ALLOWED_CHAT_ID
+        value: "7183111659"
+      - key: MAX_RETRIES
+        value: "5"
+      - key: LIGHTPANDA_PORT
+        value: "9222"

@@ -48,3 +48,53 @@ The test suite uses Playwright with the extension loaded. See [`extracted/README
 cd extracted
 IG_TEST_HEADLESS=1 python3 test_profile_human_wall.py
 ```
+
+
+## Telegram + Lightpanda bot
+
+The repository also includes a Telegram-controlled browser bot that uses **Lightpanda** instead of Chromium. Lightpanda keeps memory use low, which makes it suitable for a small Render web service.
+
+The bot implements the signup flow in Playwright:
+
+- Creates a mail.tm mailbox
+- Opens Instagram signup
+- Fills email, password, birthday, name, and username
+- Fetches the email confirmation code
+- Handles rejected codes, OTP timeouts, human walls, challenge pages, and unknown-page retries
+- Opens Accounts Center 2FA, captures the authenticator key, and submits a TOTP code
+- Sends the resulting `{username}.json` back to Telegram
+
+### Commands
+
+- `/create` — create one account and set up 2FA
+- `/open` — open the Instagram signup page
+- `/status` — show the current URL and title
+- `/screenshot` — send a browser screenshot
+- `/stop` — stop the running flow and close the browser
+- `/help` — command list
+
+Only the chat id in `ALLOWED_CHAT_ID` can use the bot. It defaults to `7183111659`.
+
+### Run locally
+
+```bash
+python3 -m pip install -r requirements.txt
+curl -fsSL -o /usr/local/bin/lightpanda \
+  https://github.com/lightpanda-io/browser/releases/download/1.0.9/lightpanda-x86_64-linux
+chmod +x /usr/local/bin/lightpanda
+export TELEGRAM_BOT_TOKEN="..."
+export ALLOWED_CHAT_ID="7183111659"
+python3 bot.py
+```
+
+### Render
+
+The included `Dockerfile` starts Lightpanda and the Telegram bot. The web service listens on `$PORT` for `/healthz`.
+
+Set these Render environment variables:
+
+- `TELEGRAM_BOT_TOKEN` — required
+- `ALLOWED_CHAT_ID` — defaults to `7183111659`
+- `MAX_RETRIES` — defaults to `5`
+
+The free Render plan can spin down when idle. Use an always-on plan if the bot must answer immediately 24/7.

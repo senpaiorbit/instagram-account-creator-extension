@@ -1,0 +1,10 @@
+.git
+.gitignore
+__pycache__
+*.pyc
+*.zip
+*.png
+download
+extracted
+site
+tests
