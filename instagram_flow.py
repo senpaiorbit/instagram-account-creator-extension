@@ -301,6 +301,14 @@ class InstagramSignup:
         await self.set_birthday()
         if (await self.input_info("name")).get("found"):
             await self.set_input("name", self.account.full_name)
+        try:
+            name_locator = self.page.locator(
+                'input[name="full_name"], input[name="name"], [aria-label="Full name"], [aria-label="Name"]'
+            ).first
+            if await name_locator.count():
+                await name_locator.fill(self.account.full_name)
+        except Exception:
+            pass
         if (await self.input_info("username")).get("found"):
             await self.set_input("username", self.account.username)
             current = await self.input_info("username")
@@ -313,6 +321,11 @@ class InstagramSignup:
         clicked = await self.click("Submit", "Sign up", "Next", "Continue", exact=True)
         if not clicked:
             await self.page.keyboard.press("Enter")
+        else:
+            try:
+                await self.page.keyboard.press("Enter")
+            except Exception:
+                pass
         await asyncio.sleep(2.5)
         return True
 
@@ -395,6 +408,10 @@ class InstagramSignup:
                         await self.page.keyboard.type(self.account.username)
                     await asyncio.sleep(0.4)
                 await self.click("Submit", "Next", "Continue", exact=True)
+                try:
+                    await self.page.keyboard.press("Enter")
+                except Exception:
+                    pass
                 await asyncio.sleep(2)
                 text = await self.body_text()
                 if re.search(r"input username is invalid|isn.?t available|not available|already (been )?taken|try another|unavailable", text, re.I):
