@@ -40,7 +40,8 @@ CODE_REJECTED = re.compile(
 )
 HUMAN_WALL = re.compile(
     r"confirm (?:that )?you(?:'|’)?re human|confirm (?:that )?you are human|"
-    r"help us confirm you|let us know you(?:'|’)?re human|verify you(?:'|’)?re human",
+    r"help us confirm (?:it(?:'|’)?s )?you|let us know you(?:'|’)?re human|verify you(?:'|’)?re human|"
+    r"complete the confirmation step below|for your security, complete the confirmation step",
     re.I,
 )
 
