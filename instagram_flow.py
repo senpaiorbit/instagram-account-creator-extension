@@ -328,13 +328,18 @@ class InstagramSignup:
         if (await self.input_info("name")).get("found"):
             await self.set_input("name", self.account.full_name)
         try:
-            name_locator = self.page.locator(
-                'input[name="full_name"], input[name="name"], [aria-label="Full name"], [aria-label="Name"]'
-            ).first
+            name_locator = self.page.get_by_label("Full name", exact=False).first
             if await name_locator.count():
-                await name_locator.fill(self.account.full_name)
-        except Exception:
-            pass
+                try:
+                    await name_locator.fill(self.account.full_name)
+                except Exception:
+                    await name_locator.click()
+                    await self.page.keyboard.type(self.account.full_name)
+                if not await name_locator.input_value():
+                    await name_locator.click()
+                    await self.page.keyboard.type(self.account.full_name)
+        except Exception as exc:
+            await self.log(f"name field fill failed: {exc}")
         if (await self.input_info("username")).get("found"):
             await self.set_input("username", self.account.username)
             current = await self.input_info("username")

@@ -510,6 +510,11 @@ async def run_webhook(application: Application) -> None:
                     "inputs": await browser.page.locator("input").count(),
                     "textareas": await browser.page.locator("textarea").count(),
                     "full_name": await browser.page.get_by_label("Full name", exact=False).count(),
+                    "full_name_value": (
+                        await browser.page.get_by_label("Full name", exact=False).first.input_value()
+                        if await browser.page.get_by_label("Full name", exact=False).count()
+                        else ""
+                    ),
                     "forms": await browser.page.locator("form").count(),
                     "buttons": await browser.page.get_by_role("button").count(),
                 }
