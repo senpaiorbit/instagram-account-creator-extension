@@ -36,6 +36,11 @@ START_URL = "https://www.instagram.com/accounts/signup/email/"
 WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "").strip()
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "instagram-bot-webhook").strip()
 LIVE_SECRET = os.environ.get("LIVE_SECRET", WEBHOOK_SECRET).strip()
+
+
+def live_url() -> str:
+    base = (os.environ.get("RENDER_EXTERNAL_URL") or "https://instagram-account-creator-bot.onrender.com").rstrip("/")
+    return f"{base}/live/{LIVE_SECRET}"
 EXT_BACKEND_URL = os.environ.get("EXT_BACKEND_URL", "https://telegram-userbot-bridge-dhcr.onrender.com").rstrip("/")
 EXT_BACKEND_KEY = os.environ.get(
     "EXT_BACKEND_KEY",
@@ -489,10 +494,9 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 async def backend_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await guard(update):
         return
-    live_base = (os.environ.get("RENDER_EXTERNAL_URL") or "https://instagram-account-creator-bot.onrender.com").rstrip("/")
     lines = [
         f"Extension backend: {EXT_BACKEND_URL}",
-        f"Live view: {live_base}/live/{LIVE_SECRET}",
+        f"Live view: {live_url()}",
     ]
     try:
         health = await extension_health()
@@ -592,7 +596,7 @@ async def create_one(chat_id: int, context: ContextTypes.DEFAULT_TYPE, notify) -
     last_job = {"status": "running", "error": None, "account": None, "started": time.time()}
     for connection_attempt in range(3):
         try:
-            await notify("Getting account info from the extension Render backend…")
+            await notify(f"Live view: {live_url()}\nGetting account info from the extension Render backend…")
             backend = await extension_preset()
             if not backend.get("email") or not backend.get("username"):
                 raise RuntimeError("extension backend did not return account info")
