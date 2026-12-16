@@ -330,6 +330,18 @@ class InstagramSignup:
                 return True
         except Exception:
             pass
+        text = await self.body_text()
+        if "month" in text and "day" in text and "year" in text:
+            if await self.click("Month", exact=True):
+                await asyncio.sleep(0.4)
+                await self.click("May", exact=True)
+                await self.click("Day", exact=True)
+                await asyncio.sleep(0.3)
+                await self.click("15", exact=True)
+                await self.click("Year", exact=True)
+                await asyncio.sleep(0.3)
+                await self.click("1993", exact=True)
+                return True
         info = await self.input_info("birthday")
         if info.get("found") and info.get("type") == "date":
             return await self.set_input("birthday", BIRTHDAY)
