@@ -96,5 +96,7 @@ Set these Render environment variables:
 - `TELEGRAM_BOT_TOKEN` — required
 - `ALLOWED_CHAT_ID` — defaults to `7183111659`
 - `MAX_RETRIES` — defaults to `5`
+- `WEBHOOK_URL` — optional; set it to the public webhook URL to run in webhook mode
+- `WEBHOOK_SECRET` — optional secret used in the webhook path and header
 
-The free Render plan can spin down when idle. Use an always-on plan if the bot must answer immediately 24/7.
+The free Render plan can spin down when idle. The deployed service uses Telegram webhook mode, so an incoming message wakes it; the first reply after a cold start can take a little longer.
