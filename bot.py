@@ -488,6 +488,17 @@ async def run_webhook(application: Application) -> None:
                 if browser.page and not browser.page.is_closed()
                 else None
             ),
+            "name_probe": (
+                await browser.page.evaluate(
+                    """() => Array.from(document.querySelectorAll('textarea,[contenteditable],[role="textbox"],[aria-label*="name" i],[placeholder*="name" i]')).map((el) => ({
+                        tag: el.tagName, role: el.getAttribute('role') || '', aria: el.getAttribute('aria-label') || '',
+                        placeholder: el.getAttribute('placeholder') || '', editable: !!el.isContentEditable,
+                        text: (el.innerText || '').trim().slice(0, 80)
+                    })).slice(0, 40)"""
+                )
+                if browser.page and not browser.page.is_closed()
+                else None
+            ),
             "form_values": (
                 await browser.page.evaluate(
                     """() => Array.from(document.querySelectorAll('input,select,button')).map((el) => ({
