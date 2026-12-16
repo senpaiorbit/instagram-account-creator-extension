@@ -66,8 +66,11 @@ wizard. **Custom** is the default: type your own address and the floating menu
 asks for the email code once. For mobile signup the floating menu asks for the
 SMS code manually. Mobile signup opens
 `https://www.instagram.com/accounts/signup/phone/` and also tries
-**Confirm**, **Send code**, **Continue**, and **Next** buttons. Automatic
-services mint an address and fill the email code themselves.
+**Confirm**, **Send code**, **Continue**, and **Next** buttons. The newer
+one-page **“Get started on Instagram with a Meta account”** form is also
+supported: it fills the email/mobile, password, birthday, name, and username,
+then clicks **Submit**. Automatic services mint an address and fill the email
+code themselves.
 
 ## Floating menu
 

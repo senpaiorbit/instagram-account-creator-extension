@@ -1267,6 +1267,8 @@
     mobile: "",
     useMobile: false,
     desktopMode: true,
+    metaSubmitted: false,
+    metaSubmittedAt: 0,
     fullName: "Alex Morgan",
     username: "",
     password: "",
@@ -1342,12 +1344,15 @@
       'input[name="phone_number"]',
       'input[name="phoneNumber"]',
       'input[name="emailOrPhone"]',
+      'input[name="emailOrMobile"]',
       'input[autocomplete="email"]',
       'input[aria-label*="email" i]',
       'input[placeholder*="email" i]',
       'input[aria-label*="mobile" i]',
       'input[aria-label*="phone" i]',
       'input[placeholder*="phone" i]',
+      'input[placeholder*="Mobile number or email" i]',
+      'input[aria-label*="Mobile number or email" i]',
     ];
     for (const sel of sels) {
       const el = $$(sel).find(isVisible);
@@ -1376,6 +1381,7 @@
       'input[name="email_confirmation_code"]',
       'input[name="confirmation_code"]',
       'input[name*="sms"]',
+      'input[name*="code"]',
       'input[autocomplete="one-time-code"]',
       'input[aria-label*="confirmation" i]',
       'input[placeholder*="confirmation" i]',
@@ -1729,6 +1735,8 @@
     }
     CREATE.code = "";
     CREATE.codeTried = false;
+    CREATE.metaSubmitted = false;
+    CREATE.metaSubmittedAt = 0;
     CREATE.errorSince = 0;
     CREATE.agreed = false;
     CREATE.postSignup = false;
@@ -1769,6 +1777,74 @@
     return false;
   };
 
+  const isMetaSignupPage = () => {
+    const t = pageText();
+    if (!$$('input[type="password"]').find(isVisible)) return false;
+    return /get started on instagram with a meta account|a meta account lets you access/i.test(t) ||
+      (/mobile number or email address/i.test(t) && /date of birth/i.test(t));
+  };
+
+  const setSelectValue = (el, wanted) => {
+    if (!el || !el.options) return false;
+    const match = [...el.options].find((o) => {
+      const text = String(o.textContent || "").trim().toLowerCase();
+      const val = String(o.value || "").trim().toLowerCase();
+      return wanted.some((w) => text === w.toLowerCase() || val === w.toLowerCase());
+    });
+    if (!match) return false;
+    el.value = match.value;
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;
+  };
+
+  const fillMetaBirthday = async () => {
+    const selects = $$("select").filter(isVisible);
+    for (const el of selects) {
+      const opts = [...el.options].map((o) => String(o.textContent || "").trim().toLowerCase());
+      if (opts.some((x) => /^(january|february|march|april|may|june|july|august|september|october|november|december)$/.test(x))) {
+        setSelectValue(el, ["May", "05", "5"]);
+      } else if (opts.some((x) => /^19\d\d$/.test(x))) {
+        setSelectValue(el, ["1993"]);
+      } else if (opts.some((x) => /^(1|15|31)$/.test(x))) {
+        setSelectValue(el, ["15"]);
+      }
+    }
+    await sleep(250);
+  };
+
+  const fillMetaSignup = async () => {
+    const emailEl = findEmailInput();
+    if (emailEl) await typeIntoEl(emailEl, signupValue());
+
+    const pws = $$('input[name="password"], input[type="password"]').filter(isVisible);
+    if (pws.length) {
+      if (!CREATE.password) CREATE.password = randomPassword();
+      for (const pw of pws) await typeIntoEl(pw, CREATE.password);
+    }
+
+    await fillMetaBirthday();
+
+    const nameEl = $('input[name="full_name"], input[name="fullName"], input[name="name"], input[aria-label="Full name" i], input[aria-label="Name" i], input[placeholder*="Full name" i]');
+    if (nameEl && isVisible(nameEl)) await typeIntoEl(nameEl, CREATE.fullName || "Alex Morgan");
+
+    const uname = $('input[name="username"], input[name="userName"], input[aria-label*="username" i], input[placeholder*="Username" i]');
+    if (uname && isVisible(uname)) {
+      const want = (CREATE.username || "").trim() || randomUsername();
+      await typeIntoEl(uname, want);
+      CREATE.username = (uname.value || "").trim() || want;
+    }
+    await sleep(300);
+  };
+
+  const submitMetaSignup = async () => {
+    for (const label of ["Submit", "Sign up", "Create account", "Continue", "Next"]) {
+      if (await clickText(label, 3500, { exact: true })) return true;
+    }
+    const btn = $$('button[type="submit"], input[type="submit"]').find(isVisible);
+    if (btn) { await clickEl(btn, 800); return true; }
+    return false;
+  };
+
   const clickSignupAction = async (wait = 2500) => {
     for (const label of [
       "Next", "Continue", "Sign up", "Send code", "Send confirmation code",
@@ -1792,7 +1868,17 @@
       await sleep(1200);
       log("create account: " + signupValue() + (CREATE.useMobile ? " (mobile)" : CREATE.autoEmail ? " (auto email)" : ""));
 
-      const emailEl = findEmailInput();
+      const meta = isMetaSignupPage();
+      if (meta) {
+        log("meta one-page signup detected — filling all fields");
+        await fillMetaSignup();
+        CREATE.metaSubmitted = await submitMetaSignup();
+        CREATE.metaSubmittedAt = Date.now();
+        await persistCreate({ metaSubmitted: CREATE.metaSubmitted });
+        await sleep(2500);
+      }
+
+      const emailEl = meta ? null : findEmailInput();
       if (emailEl && isVisible(emailEl)) {
         await typeIntoEl(emailEl, signupValue());
         await sleep(300);
@@ -1807,6 +1893,19 @@
           return "stopped";
         }
         const low = pageText();
+        if (isMetaSignupPage()) {
+          if (!CREATE.metaSubmitted || Date.now() - CREATE.metaSubmittedAt > 10000) {
+            log("meta signup page still open — filling and submitting again");
+            await fillMetaSignup();
+            CREATE.metaSubmitted = await submitMetaSignup();
+            CREATE.metaSubmittedAt = Date.now();
+            await persistCreate({ metaSubmitted: CREATE.metaSubmitted });
+            await sleep(2500);
+          } else {
+            await sleep(1500);
+          }
+          continue;
+        }
         if (codeRejected()) {
           if (CREATE.codeRestarting) return "navigating";
           CREATE.codeRestarting = true;
@@ -2191,6 +2290,8 @@
       username: st.username || "",
       password: st.password || "",
       codeTried: !!st.codeTried,
+      metaSubmitted: false,
+      metaSubmittedAt: 0,
       autoEmail: !!st.autoEmail,
       attempts: st.attempts || 0,
       agreed: !!st.agreed,
@@ -3058,6 +3159,8 @@
       CREATE.username = (r.ig_signup_user || "").trim();
       CREATE.password = (r.ig_signup_pass || "").trim() || randomPassword();
       CREATE.codeTried = false;
+      CREATE.metaSubmitted = false;
+      CREATE.metaSubmittedAt = 0;
       CREATE.autoEmail = !CREATE.useMobile && Mail.auto && (!!r.ig_signup_auto || !CREATE.email);
       CREATE.attempts = 0;
       CREATE.agreed = false;
@@ -3381,6 +3484,8 @@
         CREATE.autoEmail = false;
         CREATE.code = "";
         CREATE.codeTried = false;
+        CREATE.metaSubmitted = false;
+        CREATE.metaSubmittedAt = 0;
         CREATE.errorSince = 0;
         CREATE.otpSince = 0;
         CREATE.otpRestarting = false;
@@ -3445,6 +3550,8 @@
         CREATE.autoEmail = !CREATE.useMobile && !!msg.autoEmail;
         CREATE.code = (msg.code || "").trim();
         CREATE.codeTried = false;
+        CREATE.metaSubmitted = false;
+        CREATE.metaSubmittedAt = 0;
         CREATE.agreed = false;
         CREATE.postSignup = false;
 
