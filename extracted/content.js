@@ -1932,6 +1932,11 @@
       log("create account: " + signupValue() + (CREATE.useMobile ? " (mobile)" : CREATE.autoEmail ? " (auto email)" : ""));
 
       const meta = isMetaSignupPage();
+      if (!meta && CREATE.useMobile && /sign up with mobile number/i.test(pageText())) {
+        log("mobile signup: switching from email to mobile number");
+        await clickText("Sign up with mobile number", 3000);
+        await sleep(1500);
+      }
       if (meta) {
         log("meta one-page signup detected — filling all fields");
         await fillMetaSignup();
