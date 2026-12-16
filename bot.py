@@ -340,12 +340,20 @@ async def extension_session() -> str:
 async def extension_command(text: str, timeout: int = 25) -> str:
     global ext_cursor
     session_id = await extension_session()
-    await _extension_request(
-        "POST",
-        f"/api/v1/sessions/{session_id}/messages",
-        {"text": text},
-        timeout=45,
-    )
+    for attempt in range(2):
+        try:
+            await _extension_request(
+                "POST",
+                f"/api/v1/sessions/{session_id}/messages",
+                {"text": text},
+                timeout=45,
+            )
+            break
+        except RuntimeError as exc:
+            if "conversation_busy" in str(exc) and attempt == 0:
+                await asyncio.sleep(35)
+                continue
+            raise
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         data = await _extension_request(
