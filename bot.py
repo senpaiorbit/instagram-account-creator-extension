@@ -483,6 +483,11 @@ async def run_webhook(application: Application) -> None:
             "lightpanda_returncode": lightpanda_proc.poll() if lightpanda_proc else None,
             "browser_connected": bool(browser.browser and browser.browser.is_connected()),
             "page_url": browser.page.url if browser.page and not browser.page.is_closed() else None,
+            "page_text": (
+                (await browser.page.inner_text("body"))[:4000]
+                if browser.page and not browser.page.is_closed()
+                else None
+            ),
             "job_running": bool(job_task and not job_task.done()),
             "last_job": last_job,
             "loop_running": bool(loop_stop and not loop_stop.is_set()),
