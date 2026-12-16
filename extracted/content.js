@@ -1330,12 +1330,17 @@
   const findEmailInput = () => {
     const sels = [
       'input[type="email"]',
+      'input[type="tel"]',
       'input[name="email"]',
+      'input[name="phone_number"]',
+      'input[name="phoneNumber"]',
       'input[name="emailOrPhone"]',
       'input[autocomplete="email"]',
       'input[aria-label*="email" i]',
       'input[placeholder*="email" i]',
       'input[aria-label*="mobile" i]',
+      'input[aria-label*="phone" i]',
+      'input[placeholder*="phone" i]',
     ];
     for (const sel of sels) {
       const el = $$(sel).find(isVisible);
@@ -1363,6 +1368,7 @@
     const sels = [
       'input[name="email_confirmation_code"]',
       'input[name="confirmation_code"]',
+      'input[name*="sms"]',
       'input[autocomplete="one-time-code"]',
       'input[aria-label*="confirmation" i]',
       'input[placeholder*="confirmation" i]',
