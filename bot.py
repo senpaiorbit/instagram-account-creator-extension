@@ -398,7 +398,9 @@ def _flow_text(data: dict) -> str:
 
 
 async def extension_preset() -> dict:
-    global backend_account
+    global backend_account, ext_session_id, ext_cursor
+    ext_session_id = ""
+    ext_cursor = 0
     data = await _extension_flow(
         [
             {"action": "click", "label": "Tasks", "wait_seconds": 10, "optional": True},
@@ -412,14 +414,16 @@ async def extension_preset() -> dict:
         match = re.search(pattern, blob, re.I)
         return match.group(1).strip() if match else ""
 
-    backend_account = {
+    account = {
         "session": ext_session_id,
         "name": pick(r"First name:\s*([^\n]+)"),
         "username": pick(r"Login:\s*([^\s\n]+)"),
         "password": pick(r"Password:\s*([^\s\n]+)"),
         "email": pick(r"Email:\s*([^\s\n]+)"),
     }
-    return backend_account
+    if account["email"] and account["username"]:
+        backend_account = account
+    return account
 
 
 async def extension_code(digits: int = 6) -> str:
