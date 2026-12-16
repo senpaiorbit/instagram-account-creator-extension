@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import threading
 import time
+import traceback
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -452,6 +453,42 @@ async def run_webhook(application: Application) -> None:
     async def health(_request):
         return web.Response(text="ok\n")
 
+    async def diag(_request):
+        result = {
+            "lightpanda_alive": _lightpanda_alive(),
+            "lightpanda_pid": lightpanda_proc.pid if lightpanda_proc else None,
+            "lightpanda_returncode": lightpanda_proc.poll() if lightpanda_proc else None,
+            "browser_connected": bool(browser.browser and browser.browser.is_connected()),
+            "page_url": browser.page.url if browser.page and not browser.page.is_closed() else None,
+            "job_running": bool(job_task and not job_task.done()),
+        }
+        try:
+            result["meminfo"] = {
+                line.split(":")[0]: line.split(":")[1].strip()
+                for line in Path("/proc/meminfo").read_text().splitlines()[:4]
+            }
+            result["self_status"] = [
+                line.strip()
+                for line in Path("/proc/self/status").read_text().splitlines()
+                if line.startswith(("VmRSS:", "Threads:", "FDSize:"))
+            ]
+        except Exception:
+            pass
+        probe = Browser()
+        try:
+            page = await probe.new_session()
+            await page.goto("https://example.com", wait_until="domcontentloaded", timeout=60000)
+            result["probe_title"] = await page.title()
+            result["probe_url"] = page.url
+        except Exception:
+            result["probe_error"] = traceback.format_exc()
+        finally:
+            try:
+                await probe.close()
+            except Exception:
+                pass
+        return web.json_response(result)
+
     async def telegram(request):
         if request.headers.get("X-Telegram-Bot-Api-Secret-Token") != WEBHOOK_SECRET:
             return web.Response(status=403)
@@ -463,6 +500,7 @@ async def run_webhook(application: Application) -> None:
     app = web.Application()
     app.router.add_get("/", health)
     app.router.add_get("/healthz", health)
+    app.router.add_get(f"/diag/{WEBHOOK_SECRET}", diag)
     app.router.add_post(path, telegram)
     runner = web.AppRunner(app)
     await runner.setup()
