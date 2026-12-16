@@ -35,6 +35,7 @@ MAX_RETRIES = int(os.environ.get("MAX_RETRIES", "5"))
 START_URL = "https://www.instagram.com/accounts/signup/email/"
 WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "").strip()
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "instagram-bot-webhook").strip()
+LIVE_SECRET = os.environ.get("LIVE_SECRET", WEBHOOK_SECRET).strip()
 EXT_BACKEND_URL = os.environ.get("EXT_BACKEND_URL", "https://telegram-userbot-bridge-dhcr.onrender.com").rstrip("/")
 EXT_BACKEND_KEY = os.environ.get(
     "EXT_BACKEND_KEY",
@@ -197,6 +198,18 @@ class Browser:
     async def screenshot(self) -> bytes:
         page = await self.ensure()
         return await page.screenshot(type="png", full_page=False)
+
+    async def click_at(self, x: float, y: float) -> None:
+        page = await self.ensure()
+        await page.mouse.click(x, y)
+
+    async def press_key(self, key: str) -> None:
+        page = await self.ensure()
+        await page.keyboard.press(key)
+
+    async def type_text(self, text: str) -> None:
+        page = await self.ensure()
+        await page.keyboard.type(text)
 
     async def status(self) -> str:
         if not self.page or self.page.is_closed():
@@ -476,7 +489,11 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 async def backend_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await guard(update):
         return
-    lines = [f"Extension backend: {EXT_BACKEND_URL}"]
+    live_base = (os.environ.get("RENDER_EXTERNAL_URL") or "https://instagram-account-creator-bot.onrender.com").rstrip("/")
+    lines = [
+        f"Extension backend: {EXT_BACKEND_URL}",
+        f"Live view: {live_base}/live/{LIVE_SECRET}",
+    ]
     try:
         health = await extension_health()
         telegram = health.get("telegram") or {}
@@ -726,6 +743,77 @@ async def loop_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     await update.message.reply_text(f"Loop started: {target}.")
 
 
+LIVE_HTML = r"""<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Instagram bot live view</title>
+<style>
+  html,body{margin:0;background:#0b0b0d;color:#e8e8ea;font:14px/1.4 system-ui,sans-serif}
+  header{display:flex;gap:10px;align-items:center;padding:10px 14px;border-bottom:1px solid #26262b}
+  header b{font-weight:600}
+  #wrap{padding:10px;display:flex;justify-content:center}
+  #screen{max-width:100%;height:auto;border:1px solid #333;border-radius:8px;cursor:crosshair;background:#111}
+  #bar{display:flex;gap:8px;align-items:center;padding:0 14px 12px}
+  #txt{flex:1;min-width:120px;background:#17171b;color:#eee;border:1px solid #333;border-radius:6px;padding:8px}
+  button{background:#24242a;color:#eee;border:1px solid #3a3a42;border-radius:6px;padding:8px 12px;cursor:pointer}
+  button:hover{background:#303038}
+  #msg{color:#8f8f99;padding:0 14px 10px;min-height:18px}
+</style></head>
+<body>
+<header><b>Instagram bot</b><span id="url" style="color:#8f8f99"></span></header>
+<div id="wrap"><img id="screen" alt="live browser" draggable="false"></div>
+<div id="bar">
+  <input id="txt" placeholder="Type text into the page, then press Enter" autocomplete="off">
+  <button id="enter">Enter</button>
+  <button id="esc">Esc</button>
+  <button id="reload">Reload frame</button>
+</div>
+<div id="msg"></div>
+<script>
+const S = location.pathname.replace(/\/+$/, "");
+const img = document.getElementById("screen");
+const msg = document.getElementById("msg");
+let busy = false;
+function note(t){ msg.textContent = t; }
+async function frame(){
+  if (busy) return;
+  busy = true;
+  try {
+    const r = await fetch(S + "/frame?t=" + Date.now(), {cache:"no-store"});
+    if (r.ok) {
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      const old = img.src;
+      img.src = url;
+      img.onload = () => { if (old.startsWith("blob:")) URL.revokeObjectURL(old); };
+    } else note("frame HTTP " + r.status);
+  } catch(e) { note("frame error: " + e.message); }
+  finally { busy = false; }
+}
+async function post(path, body){
+  const r = await fetch(S + path, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+  const t = await r.text();
+  note(path + " " + r.status + (t ? " " + t : ""));
+}
+img.addEventListener("click", (ev) => {
+  const rect = img.getBoundingClientRect();
+  const x = (ev.clientX - rect.left) * (img.naturalWidth / rect.width);
+  const y = (ev.clientY - rect.top) * (img.naturalHeight / rect.height);
+  post("/click", {x, y});
+});
+document.getElementById("enter").onclick = () => post("/key", {key:"Enter"});
+document.getElementById("esc").onclick = () => post("/key", {key:"Escape"});
+document.getElementById("reload").onclick = () => frame();
+document.getElementById("txt").addEventListener("keydown", async (ev) => {
+  if (ev.key === "Enter") { ev.preventDefault(); const v = ev.target.value; ev.target.value=""; await post("/type", {text:v}); }
+});
+fetch(S + "/state").then(r=>r.json()).then(d=>{ document.getElementById("url").textContent = d.url || ""; }).catch(()=>{});
+frame();
+setInterval(frame, 900);
+setInterval(() => fetch(S + "/state").then(r=>r.json()).then(d=>{ document.getElementById("url").textContent = d.url || ""; }).catch(()=>{}), 3000);
+</script>
+</body></html>"""
+
+
 async def run_webhook(application: Application) -> None:
     await application.initialize()
     await application.start()
@@ -802,6 +890,52 @@ async def run_webhook(application: Application) -> None:
                 pass
         return web.json_response(result)
 
+    def live_ok(secret: str) -> bool:
+        return bool(LIVE_SECRET) and secret == LIVE_SECRET
+
+    async def live_page(request):
+        if not live_ok(request.match_info["secret"]):
+            return web.Response(status=403)
+        return web.Response(text=LIVE_HTML, content_type="text/html", headers={"Cache-Control": "no-store"})
+
+    async def live_frame(request):
+        if not live_ok(request.match_info["secret"]):
+            return web.Response(status=403)
+        try:
+            image = await browser.screenshot()
+        except Exception as exc:
+            return web.Response(status=503, text=f"screenshot failed: {exc}")
+        return web.Response(body=image, content_type="image/png", headers={"Cache-Control": "no-store"})
+
+    async def live_click(request):
+        if not live_ok(request.match_info["secret"]):
+            return web.Response(status=403)
+        data = await request.json()
+        await browser.click_at(float(data.get("x", 0)), float(data.get("y", 0)))
+        return web.json_response({"ok": True})
+
+    async def live_key(request):
+        if not live_ok(request.match_info["secret"]):
+            return web.Response(status=403)
+        data = await request.json()
+        await browser.press_key(str(data.get("key") or "Enter"))
+        return web.json_response({"ok": True})
+
+    async def live_type(request):
+        if not live_ok(request.match_info["secret"]):
+            return web.Response(status=403)
+        data = await request.json()
+        await browser.type_text(str(data.get("text") or ""))
+        return web.json_response({"ok": True})
+
+    async def live_state(request):
+        if not live_ok(request.match_info["secret"]):
+            return web.Response(status=403)
+        return web.json_response({
+            "url": browser.page.url if browser.page and not browser.page.is_closed() else None,
+            "job_running": bool(job_task and not job_task.done()),
+        })
+
     async def telegram(request):
         if request.headers.get("X-Telegram-Bot-Api-Secret-Token") != WEBHOOK_SECRET:
             return web.Response(status=403)
@@ -814,6 +948,12 @@ async def run_webhook(application: Application) -> None:
     app.router.add_get("/", health)
     app.router.add_get("/healthz", health)
     app.router.add_get(f"/diag/{WEBHOOK_SECRET}", diag)
+    app.router.add_get("/live/{secret}", live_page)
+    app.router.add_get("/live/{secret}/frame", live_frame)
+    app.router.add_get("/live/{secret}/state", live_state)
+    app.router.add_post("/live/{secret}/click", live_click)
+    app.router.add_post("/live/{secret}/key", live_key)
+    app.router.add_post("/live/{secret}/type", live_type)
     app.router.add_post(path, telegram)
     runner = web.AppRunner(app)
     await runner.setup()
