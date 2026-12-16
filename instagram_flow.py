@@ -439,6 +439,9 @@ class InstagramSignup:
             except Exception as exc:
                 last_error = str(exc)
                 await self.log(f"attempt error: {exc}")
+                lowered = str(exc).lower()
+                if any(marker in lowered for marker in ("connection closed", "browser has been closed", "target closed", "websocket", "driver")):
+                    raise
                 if attempt >= self.max_retries:
                     break
                 await self.clear_browser()

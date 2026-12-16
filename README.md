@@ -54,7 +54,7 @@ IG_TEST_HEADLESS=1 python3 test_profile_human_wall.py
 
 The repository also includes a Telegram-controlled browser bot that uses **Lightpanda** instead of Chromium. Lightpanda keeps memory use low, which makes it suitable for a small Render web service.
 
-The bot implements the signup flow in Playwright:
+The bot implements the signup flow in Playwright and automatically restarts Lightpanda and reconnects Playwright if the browser process closes:
 
 - Creates a mail.tm mailbox
 - Opens Instagram signup
@@ -67,6 +67,7 @@ The bot implements the signup flow in Playwright:
 ### Commands
 
 - `/create` — create one account and set up 2FA
+- `/loop [count]` — create accounts continuously until `/stop` (or for `count` accounts)
 - `/open` — open the Instagram signup page
 - `/status` — show the current URL and title
 - `/screenshot` — send a browser screenshot

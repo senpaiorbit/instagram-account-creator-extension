@@ -53,28 +53,55 @@ def start_health_server() -> None:
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
-def start_lightpanda() -> subprocess.Popen | None:
+lightpanda_proc: subprocess.Popen | None = None
+
+
+def _lightpanda_alive() -> bool:
+    try:
+        with urllib.request.urlopen(f"{CDP_URL}/json/version", timeout=2) as response:
+            return response.status == 200
+    except Exception:
+        return False
+
+
+def start_lightpanda(force: bool = False) -> subprocess.Popen | None:
+    global lightpanda_proc
     if os.environ.get("LIGHTPANDA_CDP"):
         return None
+    if not force and lightpanda_proc and lightpanda_proc.poll() is None and _lightpanda_alive():
+        return lightpanda_proc
+    if lightpanda_proc and lightpanda_proc.poll() is None:
+        try:
+            lightpanda_proc.terminate()
+            lightpanda_proc.wait(timeout=5)
+        except Exception:
+            try:
+                lightpanda_proc.kill()
+            except Exception:
+                pass
     if not Path(LIGHTPANDA_BIN).exists():
         raise RuntimeError(f"Lightpanda not found: {LIGHTPANDA_BIN}")
     env = dict(os.environ, LIGHTPANDA_DISABLE_TELEMETRY="true")
-    proc = subprocess.Popen(
+    lightpanda_proc = subprocess.Popen(
         [LIGHTPANDA_BIN, "serve", "--host", "127.0.0.1", "--port", str(LIGHTPANDA_PORT)],
         env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
     for _ in range(60):
-        try:
-            with urllib.request.urlopen(f"{CDP_URL}/json/version", timeout=1) as response:
-                if response.status == 200:
-                    return proc
-        except Exception:
-            pass
+        if _lightpanda_alive():
+            return lightpanda_proc
         time.sleep(0.5)
-    proc.terminate()
+    try:
+        lightpanda_proc.terminate()
+    except Exception:
+        pass
     raise RuntimeError("Lightpanda CDP server did not start")
+
+
+def ensure_lightpanda() -> None:
+    if not _lightpanda_alive():
+        start_lightpanda(force=True)
 
 
 class Browser:
@@ -85,15 +112,55 @@ class Browser:
         self.page = None
         self.lock = asyncio.Lock()
 
+    async def _reset_locked(self) -> None:
+        try:
+            if self.browser:
+                await self.browser.close()
+        except Exception:
+            pass
+        try:
+            if self.pw:
+                await self.pw.stop()
+        except Exception:
+            pass
+        self.pw = self.browser = self.context = self.page = None
+
     async def ensure(self):
         async with self.lock:
-            if self.page and not self.page.is_closed():
-                return self.page
-            self.pw = await async_playwright().start()
-            self.browser = await self.pw.chromium.connect_over_cdp(CDP_URL)
-            self.context = await self.browser.new_context()
-            self.page = await self.context.new_page()
-            return self.page
+            try:
+                if self.page and not self.page.is_closed() and self.browser and self.browser.is_connected():
+                    await self.page.title()
+                    return self.page
+            except Exception:
+                pass
+            await self._reset_locked()
+            last_error: Exception | None = None
+            for _ in range(3):
+                try:
+                    ensure_lightpanda()
+                    self.pw = await async_playwright().start()
+                    self.browser = await self.pw.chromium.connect_over_cdp(CDP_URL)
+                    self.context = await self.browser.new_context()
+                    self.page = await self.context.new_page()
+                    return self.page
+                except Exception as exc:
+                    last_error = exc
+                    await self._reset_locked()
+                    try:
+                        start_lightpanda(force=True)
+                    except Exception:
+                        pass
+                    await asyncio.sleep(1)
+            raise RuntimeError(f"browser reconnect failed: {last_error}")
+
+    async def recover(self):
+        async with self.lock:
+            await self._reset_locked()
+            try:
+                start_lightpanda(force=True)
+            except Exception:
+                pass
+        return await self.ensure()
 
     async def open(self, url: str = START_URL):
         page = await self.ensure()
@@ -111,27 +178,53 @@ class Browser:
         try:
             title = await self.page.title()
         except Exception:
-            title = ""
+            return "Browser connection is closed. Send /open or /create to reconnect."
         return f"URL: {self.page.url}\nTitle: {title}"
 
     async def close(self) -> None:
         async with self.lock:
-            try:
-                if self.browser:
-                    await self.browser.close()
-            except Exception:
-                pass
-            try:
-                if self.pw:
-                    await self.pw.stop()
-            except Exception:
-                pass
-            self.pw = self.browser = self.context = self.page = None
+            await self._reset_locked()
 
 
 browser = Browser()
 active_flow: InstagramSignup | None = None
-create_task: asyncio.Task | None = None
+job_task: asyncio.Task | None = None
+loop_stop: asyncio.Event | None = None
+keepalive_task: asyncio.Task | None = None
+
+
+def is_connection_error(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return any(
+        marker in text
+        for marker in (
+            "connection closed",
+            "browser has been closed",
+            "target closed",
+            "target page, context or browser has been closed",
+            "websocket",
+            "connection refused",
+            "driver",
+        )
+    )
+
+
+async def keepalive_loop() -> None:
+    if not WEBHOOK_URL:
+        return
+    base = WEBHOOK_URL.split("/telegram/", 1)[0]
+    while True:
+        try:
+            await asyncio.to_thread(urllib.request.urlopen, base + "/healthz", timeout=15)
+        except Exception:
+            pass
+        await asyncio.sleep(240)
+
+
+def ensure_keepalive() -> None:
+    global keepalive_task
+    if WEBHOOK_URL and (not keepalive_task or keepalive_task.done()):
+        keepalive_task = asyncio.create_task(keepalive_loop())
 
 
 def allowed(update: Update) -> bool:
@@ -152,6 +245,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text(
         "Instagram Account Creator\n\n"
         "/create — create one account and set up 2FA\n"
+        "/loop [count] — create accounts continuously until /stop\n"
         "/open — open the Instagram signup page\n"
         "/status — show the current page\n"
         "/screenshot — send a screenshot\n"
@@ -194,32 +288,21 @@ async def screenshot_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 async def stop_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await guard(update):
         return
-    global active_flow
+    global active_flow, job_task, loop_stop
     if active_flow:
         active_flow.stop.set()
+    if loop_stop:
+        loop_stop.set()
+    if job_task and not job_task.done():
+        job_task.cancel()
     await browser.close()
     await update.message.reply_text("Stopped and closed the browser.")
 
 
-async def create_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await guard(update):
-        return
-    global active_flow, create_task
-    if create_task and not create_task.done():
-        await update.message.reply_text("A signup is already running. Use /stop first.")
-        return
-
-    chat_id = update.effective_chat.id
-
-    async def notify(message: str) -> None:
-        try:
-            await context.bot.send_message(chat_id=chat_id, text=message[:3900])
-        except Exception:
-            pass
-
-    async def run() -> None:
-        global active_flow
-        flow = None
+async def create_one(chat_id: int, context: ContextTypes.DEFAULT_TYPE, notify) -> object:
+    global active_flow
+    last_error: Exception | None = None
+    for connection_attempt in range(3):
         try:
             page = await browser.ensure()
             flow = InstagramSignup(
@@ -231,20 +314,119 @@ async def create_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             active_flow = flow
             await notify("Starting signup. This can take several minutes.")
             account = await flow.run()
-            data = account.as_json()
-            payload = json.dumps(data, indent=2).encode()
+            payload = json.dumps(account.as_json(), indent=2).encode()
             await context.bot.send_document(
                 chat_id=chat_id,
                 document=InputFile(io.BytesIO(payload), filename=f"{account.username}.json"),
                 caption=f"Created @{account.username}\n2FA: {'set' if account.twofa_secret else 'not set'}",
             )
+            return account
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
-            await notify(f"Signup failed: {exc}")
+            last_error = exc
+            if is_connection_error(exc) and connection_attempt < 2:
+                await notify(f"Browser connection lost; reconnecting ({connection_attempt + 1}/3)…")
+                try:
+                    await browser.recover()
+                except Exception as recover_exc:
+                    last_error = recover_exc
+                await asyncio.sleep(2)
+                continue
+            raise
         finally:
             active_flow = None
+    raise last_error or RuntimeError("signup failed")
 
-    create_task = asyncio.create_task(run())
+
+async def create_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await guard(update):
+        return
+    global job_task
+    if job_task and not job_task.done():
+        await update.message.reply_text("A signup is already running. Use /stop first.")
+        return
+
+    chat_id = update.effective_chat.id
+    ensure_keepalive()
+
+    async def notify(message: str) -> None:
+        try:
+            await context.bot.send_message(chat_id=chat_id, text=message[:3900])
+        except Exception:
+            pass
+
+    async def run() -> None:
+        try:
+            await create_one(chat_id, context, notify)
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:
+            await notify(f"Signup failed: {exc}")
+
+    job_task = asyncio.create_task(run())
     await update.message.reply_text("Signup task started.")
+
+
+async def loop_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await guard(update):
+        return
+    global job_task, loop_stop
+    if job_task and not job_task.done():
+        await update.message.reply_text("A signup or loop is already running. Use /stop first.")
+        return
+
+    count = 0
+    if context.args:
+        try:
+            count = max(1, min(100, int(context.args[0])))
+        except ValueError:
+            await update.message.reply_text("Usage: /loop [count] — omit count to run until /stop.")
+            return
+
+    chat_id = update.effective_chat.id
+    stop_event = asyncio.Event()
+    loop_stop = stop_event
+    ensure_keepalive()
+
+    async def notify(message: str) -> None:
+        try:
+            await context.bot.send_message(chat_id=chat_id, text=message[:3900])
+        except Exception:
+            pass
+
+    async def run() -> None:
+        global loop_stop
+        completed = 0
+        failures = 0
+        try:
+            while not stop_event.is_set():
+                try:
+                    await create_one(chat_id, context, notify)
+                    completed += 1
+                    failures = 0
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    failures += 1
+                    await notify(f"Loop attempt failed: {exc}")
+                    if failures >= 3:
+                        await notify("Loop stopped after 3 consecutive failures.")
+                        break
+                if count and completed >= count:
+                    await notify(f"Loop finished: {completed} account(s).")
+                    break
+                await asyncio.sleep(3)
+            else:
+                await notify("Loop stopped.")
+        except asyncio.CancelledError:
+            pass
+        finally:
+            loop_stop = None
+
+    job_task = asyncio.create_task(run())
+    target = f"{count} account(s)" if count else "until /stop"
+    await update.message.reply_text(f"Loop started: {target}.")
 
 
 async def run_webhook(application: Application) -> None:
@@ -293,6 +475,7 @@ def main() -> None:
     application.add_handler(CommandHandler("screenshot", screenshot_command))
     application.add_handler(CommandHandler("stop", stop_command))
     application.add_handler(CommandHandler("create", create_command))
+    application.add_handler(CommandHandler("loop", loop_command))
     if WEBHOOK_URL:
         asyncio.run(run_webhook(application))
     else:
