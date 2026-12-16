@@ -182,7 +182,7 @@ class InstagramSignup:
                     const r = el.getBoundingClientRect();
                     return r.width > 2 && r.height > 2;
                 };
-                const inputs = Array.from(document.querySelectorAll('input')).filter(visible);
+                const inputs = Array.from(document.querySelectorAll('input,textarea,[contenteditable="true"]')).filter(visible);
                 const byAttr = (selector) => inputs.find((el) => el.matches(selector));
                 let el = null;
                 if (kind === 'email') {
@@ -195,7 +195,7 @@ class InstagramSignup:
                     el = byAttr('input[name="email_confirmation_code"], input[name="confirmation_code"], input[autocomplete="one-time-code"]')
                         || inputs.find((x) => /confirmation|code|one-time/i.test([x.getAttribute('aria-label'), x.placeholder, x.name, x.autocomplete].join(' ')));
                 } else if (kind === 'name') {
-                    el = byAttr('input[name="full_name"], input[name="name"]')
+                    el = byAttr('input[name="full_name"], input[name="name"], textarea[name="full_name"], textarea[name="name"], [contenteditable="true"][aria-label*="name" i]')
                         || inputs.find((x) => /full name|^name$/i.test([x.getAttribute('aria-label'), x.placeholder].join(' ')));
                 } else if (kind === 'username') {
                     el = byAttr('input[name="username"], input[aria-label*="username" i]');
@@ -207,7 +207,7 @@ class InstagramSignup:
                     el = inputs.find((x) => /device|name/i.test([x.getAttribute('aria-label'), x.placeholder].join(' ')));
                 }
                 if (!el) return {found: false, value: '', type: '', maxLength: 0};
-                return {found: true, value: el.value || '', type: el.type || '', maxLength: el.maxLength || 0};
+                return {found: true, value: (el.value !== undefined ? el.value : (el.innerText || el.textContent || '')) || '', type: el.type || '', maxLength: el.maxLength || 0};
             }""",
             kind,
         )
@@ -221,7 +221,7 @@ class InstagramSignup:
                         const r = el.getBoundingClientRect();
                         return r.width > 2 && r.height > 2;
                     };
-                    const inputs = Array.from(document.querySelectorAll('input')).filter(visible);
+                    const inputs = Array.from(document.querySelectorAll('input,textarea,[contenteditable="true"]')).filter(visible);
                     const byAttr = (selector) => inputs.find((el) => el.matches(selector));
                     let el = null;
                     if (kind === 'email') {
@@ -234,7 +234,7 @@ class InstagramSignup:
                         el = byAttr('input[name="email_confirmation_code"], input[name="confirmation_code"], input[autocomplete="one-time-code"]')
                             || inputs.find((x) => /confirmation|code|one-time/i.test([x.getAttribute('aria-label'), x.placeholder, x.name, x.autocomplete].join(' ')));
                     } else if (kind === 'name') {
-                        el = byAttr('input[name="full_name"], input[name="name"]')
+                        el = byAttr('input[name="full_name"], input[name="name"], textarea[name="full_name"], textarea[name="name"], [contenteditable="true"][aria-label*="name" i]')
                             || inputs.find((x) => /full name|^name$/i.test([x.getAttribute('aria-label'), x.placeholder].join(' ')));
                     } else if (kind === 'username') {
                         el = byAttr('input[name="username"], input[aria-label*="username" i]');
@@ -248,8 +248,13 @@ class InstagramSignup:
                     if (!el) return false;
                     try { el.scrollIntoView({block: 'center'}); } catch (e) {}
                     el.focus();
-                    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-                    setter.call(el, value);
+                    if (el.isContentEditable) {
+                        el.textContent = value;
+                    } else {
+                        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                        const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+                        setter.call(el, value);
+                    }
                     for (const type of ['input', 'change', 'blur']) el.dispatchEvent(new Event(type, {bubbles: true}));
                     return true;
                 }""",
