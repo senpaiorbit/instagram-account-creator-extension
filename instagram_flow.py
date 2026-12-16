@@ -359,9 +359,10 @@ class InstagramSignup:
         name = await self.input_info("name")
         if name.get("found"):
             await self.set_input("name", self.account.full_name)
-            await self.click("Next", "Continue", exact=True)
-            await asyncio.sleep(1.8)
-            return None
+            if not (await self.input_info("username")).get("found"):
+                await self.click("Next", "Continue", exact=True)
+                await asyncio.sleep(1.8)
+                return None
 
         username = await self.input_info("username")
         if username.get("found"):
