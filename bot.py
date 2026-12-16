@@ -506,9 +506,11 @@ async def balance_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 async def preset_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await guard(update):
         return
+    global ext_last
     await update.message.reply_text("Requesting account info from the extension Render backend…")
     try:
         info = await extension_preset()
+        ext_last = {"command": "/preset", "account": info, "at": time.time()}
         lines = [
             f"Session: {info.get('session')}",
             f"Name: {info.get('name') or '—'}",
@@ -518,6 +520,7 @@ async def preset_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         ]
         await update.message.reply_text("\n".join(lines))
     except Exception as exc:
+        ext_last = {"command": "/preset", "error": str(exc), "at": time.time()}
         await update.message.reply_text(f"Preset failed: {exc}")
 
 
@@ -726,6 +729,7 @@ async def run_webhook(application: Application) -> None:
             "extension_backend": {
                 "url": EXT_BACKEND_URL,
                 "session": ext_session_id,
+                "account": backend_account,
                 "last": ext_last,
             },
             "render_service_id": os.environ.get("RENDER_SERVICE_ID"),
