@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv/
+.playwright-profile/
+profiles/
+*.log
+accountscenter.instagram.com_cookies.txt
+user_screenshot*.png
+
+extracted/*.png

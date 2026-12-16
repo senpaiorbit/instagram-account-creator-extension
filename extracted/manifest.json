@@ -1,0 +1,56 @@
+{
+  "manifest_version": 3,
+  "name": "Instagram Account Creator",
+  "version": "1.28",
+  "description": "Create Instagram accounts in the browser: email -> code -> password -> terms -> Accounts Center 2FA -> {username}.json. Draggable menu, API temp-mail picker, 5s page checker, optional account loop with full data clearing and broad fallbacks.",
+  "permissions": [
+    "storage",
+    "cookies",
+    "downloads",
+    "activeTab",
+    "scripting",
+    "tabs",
+    "browsingData"
+  ],
+  "host_permissions": [
+    "https://www.instagram.com/*",
+    "https://instagram.com/*",
+    "https://accountscenter.instagram.com/*",
+    "https://temp.tf/*",
+    "https://api.mail.tm/*",
+    "https://instatempmail.com/*",
+    "https://*.onrender.com/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "IG Account Creator"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.instagram.com/*",
+        "https://instagram.com/*",
+        "https://accountscenter.instagram.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://instatempmail.com/*"
+      ],
+      "js": [
+        "mail.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "web_accessible_resources": []
+}

@@ -1,0 +1,737 @@
+/* Instagram Account Creator - popup logic */
+
+const K = {
+  twofa: "ig_2fa",
+  mailProvider: "ig_mail_provider",
+  mailBox: "ig_mail_box",
+  mailInbox: "ig_mail_inbox",
+  backendUrl: "ig_backend_url",
+  backendKey: "ig_backend_key",
+  backendTwofa: "ig_backend_twofa",
+  backendSession: "ig_backend_session",
+  backendLast: "ig_backend_last",
+};
+
+const BACKEND_DEFAULT_URL = "https://telegram-userbot-bridge-dhcr.onrender.com";
+const BACKEND_DEFAULT_TWOFA = "rnd_jzIfJRf9nWnzP4sQ1pW1Ax4ErMLv";
+
+const $ = (id) => document.getElementById(id);
+
+/* ---------------- shared UI bits ---------------- */
+
+const setStatus = (text, kind) => {
+  const el = $("status");
+  if (!text) { el.className = "status"; el.textContent = ""; return; }
+  el.textContent = text;
+  el.className = "status show " + (kind || "info");
+};
+
+const log = (msg) => {
+  const box = $("log");
+  const line = document.createElement("div");
+  line.textContent = new Date().toLocaleTimeString() + "  " + msg;
+  box.appendChild(line);
+  while (box.children.length > 150) box.removeChild(box.firstChild);
+  box.scrollTop = box.scrollHeight;
+  $("logCount").textContent = String(box.children.length);
+};
+
+/* ---------------- tabs ---------------- */
+
+document.querySelectorAll("nav.tabs button").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("nav.tabs button").forEach((b) => b.classList.toggle("active", b === btn));
+    document.querySelectorAll("section[data-pane]").forEach((pane) => {
+      pane.classList.toggle("active", pane.dataset.pane === btn.dataset.tab);
+    });
+  });
+});
+
+/* ---------------- TOTP ---------------- */
+
+const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+const b32decode = (input) => {
+  const clean = String(input || "").toUpperCase().replace(/[^A-Z2-7]/g, "");
+  if (clean.length < 8) return new Uint8Array(0);
+  let bits = 0;
+  let value = 0;
+  const out = [];
+  for (const ch of clean) {
+    const idx = B32.indexOf(ch);
+    if (idx < 0) continue;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return new Uint8Array(out);
+};
+
+const totpNow = async (secret, period = 30, digits = 6) => {
+  const keyBytes = b32decode(secret);
+  if (!keyBytes.length) return "";
+  try {
+    const key = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+    const counter = Math.floor(Date.now() / 1000 / period);
+    const buf = new ArrayBuffer(8);
+    const dv = new DataView(buf);
+    dv.setUint32(0, Math.floor(counter / 2 ** 32));
+    dv.setUint32(4, counter >>> 0);
+    const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, buf));
+    const off = sig[sig.length - 1] & 0x0f;
+    const bin = ((sig[off] & 0x7f) << 24) | (sig[off + 1] << 16) | (sig[off + 2] << 8) | sig[off + 3];
+    return String(bin % 10 ** digits).padStart(digits, "0");
+  } catch (e) {
+    return "";
+  }
+};
+
+const secretParams = (raw, defaultDigits = 6) => {
+  const s = String(raw || "").trim();
+  if (/^otpauth:\/\//i.test(s)) {
+    try {
+      const u = new URL(s);
+      return {
+        secret: u.searchParams.get("secret") || "",
+        digits: parseInt(u.searchParams.get("digits") || "6", 10) || 6,
+        period: parseInt(u.searchParams.get("period") || "30", 10) || 30,
+      };
+    } catch (e) { /* fall through */ }
+  }
+  return { secret: s.replace(/[\s-]/g, ""), digits: defaultDigits, period: 30 };
+};
+
+/* ---------------- mail ---------------- */
+
+let mailProviders = [];
+let mailState = { provider: "custom", auto: false, email: "", inbox: null };
+
+const providerInfo = (id) => mailProviders.find((p) => p.id === id) || { id, label: id, short: id, auto: false };
+
+const renderMail = () => {
+  const sel = $("mailProvider");
+  if (sel && !sel.options.length) {
+    for (const p of mailProviders) {
+      const opt = document.createElement("option");
+      opt.value = p.id;
+      opt.textContent = p.label;
+      sel.appendChild(opt);
+    }
+  }
+  if (sel) sel.value = mailState.provider;
+
+  const info = providerInfo(mailState.provider);
+  const badge = $("mailBadge");
+  badge.textContent = info.auto ? "auto code" : "manual code";
+  badge.className = "badge " + (info.auto ? "green" : "grey");
+
+  const addr = $("mailAddr");
+  if (!info.auto) {
+    addr.textContent = "auto-fill is off — type codes when Instagram asks";
+    addr.className = "addr empty";
+  } else if (mailState.email) {
+    addr.textContent = mailState.email;
+    addr.className = "addr";
+  } else {
+    addr.textContent = "no address yet — press New address";
+    addr.className = "addr empty";
+  }
+
+  const codes = (mailState.inbox && mailState.inbox.codes) || [];
+  const latest = codes.length ? codes[0] : null;
+  $("mailStatus").textContent = info.auto
+    ? (latest
+        ? "Latest code " + latest.code + " · " + new Date(latest.at).toLocaleTimeString()
+        : "Waiting for the first verification mail…")
+    : "Custom service selected: the floating menu asks you for every code.";
+
+  $("mailNewBtn").disabled = !info.auto;
+  $("mailFetchBtn").disabled = !info.auto;
+  $("mailOpenBtn").disabled = !info.auto;
+  $("suGenEmail").disabled = !info.auto;
+
+  // The dropdown is the switch: an automatic service fills everything itself,
+  // a custom one means "my own mailbox, I type the codes".
+  const autoRow = document.querySelector(".checkline");
+  if (autoRow) autoRow.style.display = info.auto ? "none" : "flex";
+  $("suAuto").checked = info.auto;
+  $("suEmail").disabled = info.auto;
+  if (info.auto) $("suEmail").value = mailState.email || "";
+  $("suEmail").placeholder = info.auto ? "filled from the inbox" : "you@outlook.com";
+};
+
+const refreshMail = async () => {
+  try {
+    const r = await chrome.runtime.sendMessage({ action: "ig.mail.state" });
+    if (r && r.ok) {
+      mailState = { provider: r.provider, auto: r.auto, email: r.email || "", inbox: r.inbox || null };
+    }
+  } catch (e) { /* worker asleep */ }
+  renderMail();
+};
+
+const loadProviders = async () => {
+  try {
+    const r = await chrome.runtime.sendMessage({ action: "ig.mail.providers" });
+    if (r && r.ok) mailProviders = r.providers || [];
+  } catch (e) { /* worker asleep */ }
+};
+
+/* ---------------- credentials + 2FA ---------------- */
+
+const loadSaved = async () => {
+  const r = await chrome.storage.local.get([K.twofa, K.mailProvider]);
+  const t = r[K.twofa] || {};
+  $("twofaMode").value = t.mode || "auto";
+  $("twofaSecret").value = t.secret || "";
+  $("twofaDigits").value = String(t.digits || 6);
+  renderTwofaBadge();
+};
+
+const renderTwofaBadge = () => {
+  const mode = $("twofaMode").value;
+  const badge = $("twofaBadge");
+  const labels = { auto: "auto", totp: "authenticator", email: "email", manual: "manual" };
+  badge.textContent = labels[mode] || mode;
+  badge.className = "badge " + (mode === "manual" ? "grey" : "green");
+};
+
+const renderTwofaCode = async () => {
+  const el = $("twofaCode");
+  const digits = parseInt($("twofaDigits").value || "6", 10) === 8 ? 8 : 6;
+  const { secret, digits: secretDigits, period } = secretParams($("twofaSecret").value, digits);
+  const code = secret ? await totpNow(secret, period, secretDigits) : "";
+  if (code) {
+    el.textContent = code;
+    el.className = "totp";
+  } else {
+    el.textContent = "no secret saved";
+    el.className = "totp empty";
+  }
+  return code;
+};
+
+const formatTotpKey = (value) => {
+  const clean = String(value || "").toUpperCase().replace(/[^A-Z2-7]/g, "");
+  return clean.replace(/(.{4})/g, "$1 ").trim();
+};
+
+const saveTwofa = async () => {
+  const cur = (await chrome.storage.local.get([K.twofa]))[K.twofa] || {};
+  await chrome.storage.local.set({
+    [K.twofa]: {
+      ...cur,
+      mode: $("twofaMode").value,
+      secret: $("twofaSecret").value.trim(),
+      digits: parseInt($("twofaDigits").value || "6", 10) === 8 ? 8 : 6,
+    },
+  });
+  renderTwofaBadge();
+  await renderTwofaCode();
+};
+
+/* ---------------- 2FA buttons ---------------- */
+
+$("twofaMode").addEventListener("change", renderTwofaBadge);
+
+$("twofaSecret").addEventListener("input", () => {
+  renderTwofaCode();
+});
+
+$("twofaDigits").addEventListener("change", () => {
+  renderTwofaCode();
+});
+
+$("twofaTest").addEventListener("click", async () => {
+  const code = await renderTwofaCode();
+  setStatus(code ? "Current code: " + code : "Enter a base32 secret first.", code ? "ok" : "warn");
+});
+
+$("twofaCopyKey").addEventListener("click", async () => {
+  const { secret } = secretParams($("twofaSecret").value, 6);
+  const key = formatTotpKey(secret);
+  if (!key) { setStatus("Enter a base32 secret first.", "warn"); return; }
+  try {
+    await navigator.clipboard.writeText(key);
+    setStatus("Key copied: " + key, "ok");
+  } catch (e) {
+    setStatus("Copy failed.", "err");
+  }
+});
+
+$("twofaOpen").addEventListener("click", async () => {
+  await chrome.tabs.create({ url: "https://accountscenter.instagram.com/?theme=dark&entry_point=app_settings" });
+  setStatus("Opened Accounts Center 2FA setup.", "ok");
+});
+
+$("twofaSetup").addEventListener("click", async () => {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab || !/instagram\.com/.test(tab.url || "")) {
+    setStatus("Open an Instagram tab first.", "warn");
+    return;
+  }
+  chrome.tabs.sendMessage(tab.id, { action: "twofaSetup" }, (r) => {
+    if (chrome.runtime.lastError) {
+      setStatus("Reload the Instagram tab, then retry.", "err");
+      return;
+    }
+    setStatus(r && r.ok ? "2FA setup started in the page." : "2FA setup could not start.", r && r.ok ? "ok" : "warn");
+  });
+});
+
+$("acctJson").addEventListener("click", async () => {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab || !/instagram\.com/.test(tab.url || "")) {
+    setStatus("Open an Instagram tab first.", "warn");
+    return;
+  }
+  chrome.tabs.sendMessage(tab.id, { action: "downloadAccountJson" }, (r) => {
+    if (chrome.runtime.lastError) {
+      setStatus("Reload the Instagram tab, then retry.", "err");
+      return;
+    }
+    setStatus(r && r.ok ? "Downloaded " + r.file : "Nothing to save yet — log in first.", r && r.ok ? "ok" : "warn");
+  });
+});
+
+$("twofaSave").addEventListener("click", async () => {
+  await saveTwofa();
+  const code = await renderTwofaCode();
+  setStatus(code ? "2FA saved — current code " + code : "2FA saved (no secret, mail/manual code will be used).", "ok");
+  log("2FA settings saved (" + $("twofaMode").value + ").");
+});
+
+/* ---------------- page helpers ---------------- */
+
+const ensureInstagramTab = async () => {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (tab && tab.url && tab.url.includes("instagram.com")) return tab;
+  const all = await chrome.tabs.query({ url: ["https://www.instagram.com/*", "https://instagram.com/*"] });
+  if (all.length) {
+    await chrome.tabs.update(all[0].id, { active: true });
+    return all[0];
+  }
+  const created = await chrome.tabs.create({ url: "https://www.instagram.com/" });
+  log("Opened a new instagram.com tab.");
+  return created;
+};
+
+const waitForTabReady = async (tabId, tries = 40) => {
+  for (let i = 0; i < tries; i++) {
+    const t = await chrome.tabs.get(tabId);
+    if (t.status === "complete") return t;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return chrome.tabs.get(tabId);
+};
+
+const sendToTab = (tabId, msg) =>
+  new Promise((resolve) => {
+    chrome.tabs.sendMessage(tabId, msg, (resp) => {
+      if (chrome.runtime.lastError) resolve({ ok: false, error: chrome.runtime.lastError.message });
+      else resolve(resp || { ok: true });
+    });
+  });
+
+const injectContent = async (tabId) => {
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+    return true;
+  } catch (e) {
+    log("Inject failed: " + e.message);
+    return false;
+  }
+};
+
+/* ---------------- mail actions ---------------- */
+
+$("mailProvider").addEventListener("change", async () => {
+  const provider = $("mailProvider").value;
+  await chrome.runtime.sendMessage({ action: "ig.mail.provider.set", provider }).catch(() => {});
+  await refreshMail();
+  const info = providerInfo(provider);
+  setStatus(
+    info.auto
+      ? "Mail service: " + info.short + " — codes are fetched and filled automatically."
+      : "Mail service: custom — auto-fill is off, type the codes yourself.",
+    info.auto ? "ok" : "warn"
+  );
+  log("Mail service: " + info.short);
+});
+
+$("mailNewBtn").addEventListener("click", async () => {
+  setStatus("Getting a new address…", "info");
+  const r = await chrome.runtime.sendMessage({ action: "ig.mail.box.new" }).catch(() => null);
+  await refreshMail();
+  if (r && r.ok) {
+    setStatus("New address: " + r.email, "ok");
+    log("New address: " + r.email);
+  } else {
+    setStatus("Could not get an address: " + ((r && r.error) || "unknown"), "err");
+  }
+});
+
+$("mailFetchBtn").addEventListener("click", async () => {
+  setStatus("Reading the inbox…", "info");
+  const r = await chrome.runtime.sendMessage({ action: "ig.mail.code" }).catch(() => null);
+  await refreshMail();
+  if (r && r.ok && r.code) {
+    setStatus("Latest code: " + r.code, "ok");
+    log("Inbox code: " + r.code);
+  } else {
+    setStatus("No code in the inbox yet.", "warn");
+  }
+});
+
+$("mailOpenBtn").addEventListener("click", async () => {
+  const r = await chrome.runtime.sendMessage({ action: "ig.mail.inbox.open" }).catch(() => null);
+  if (!r || !r.ok) setStatus("Could not open the inbox.", "err");
+});
+
+/* ---------------- render backend preset ---------------- */
+
+const backendText = (state) => {
+  if (!state) return "";
+  const lines = [];
+  if (state.sessionId) lines.push("session: " + state.sessionId);
+  if (state.status) lines.push("status: " + state.status);
+  const captures = state.captures || {};
+  for (const key of Object.keys(captures)) lines.push(key + ": " + captures[key]);
+  (state.steps || []).forEach((step, i) => {
+    const target = step.label || step.text || "";
+    const codes = step.codes && step.codes.length ? " [" + step.codes.join(", ") + "]" : "";
+    lines.push((i + 1) + ". " + step.action + " " + target + " → " + step.status + codes);
+  });
+  return lines.join("\n");
+};
+
+const renderBackend = (state) => {
+  const badge = $("backendBadge");
+  const status = $("backendStatus");
+  const out = $("backendResult");
+  if (!badge || !status || !out) return;
+  if (!state) {
+    badge.textContent = "idle";
+    badge.className = "badge grey";
+    out.style.display = "none";
+    out.textContent = "";
+    return;
+  }
+  if (state.ok === false) {
+    badge.textContent = "error";
+    badge.className = "badge grey";
+    status.textContent = "Backend error: " + (state.error || "unknown");
+    out.style.display = "none";
+    out.textContent = "";
+    return;
+  }
+  if (state.forced) {
+    badge.textContent = "forced";
+    badge.className = "badge grey";
+    status.textContent = "All backend tasks stopped. Session and cookies cleared.";
+    out.style.display = "none";
+    out.textContent = "";
+    return;
+  }
+  if (state.started) {
+    badge.textContent = "started";
+    badge.className = "badge green";
+    const a = state.account || {};
+    status.textContent =
+      "Preset started — creating " + (a.email || "the account") +
+      (a.username ? " (@" + a.username + ")" : "") + " in Instagram.";
+    const started = ["session: " + (state.sessionId || "")];
+    if (a.fullName) started.push("name: " + a.fullName);
+    if (a.username) started.push("login: " + a.username);
+    if (a.password) started.push("password: " + a.password);
+    if (a.email) started.push("email: " + a.email);
+    out.style.display = "block";
+    out.textContent = started.join("\n");
+    return;
+  }
+  badge.textContent = state.completed ? "done" : "incomplete";
+  badge.className = "badge " + (state.completed ? "green" : "grey");
+  status.textContent = state.completed
+    ? "Preset completed. Captures are ready."
+    : "Preset finished with status: " + (state.status || "unknown");
+  const text = backendText(state);
+  out.style.display = text ? "block" : "none";
+  out.textContent = text;
+};
+
+const renderProbe = (probe) => {
+  const el = $("backendProbe");
+  if (!el) return;
+  el.textContent = probe
+    ? "bot " + (probe.command || "") + ": " + (probe.reply || probe.error || "no reply")
+    : "bot: —";
+};
+
+const loadBackend = async () => {
+  const r = await chrome.storage.local.get([
+    K.backendUrl, K.backendKey, K.backendTwofa, K.backendLast, "ig_backend_probe", "ig_backend_loop",
+  ]);
+  $("backendUrl").value = r[K.backendUrl] || BACKEND_DEFAULT_URL;
+  $("backendKey").value = r[K.backendKey] || "";
+  $("backendTwofa").value = r[K.backendTwofa] || BACKEND_DEFAULT_TWOFA;
+  $("backendLoop").checked = r.ig_backend_loop !== false;
+  renderBackend(r[K.backendLast] || null);
+  renderProbe(r.ig_backend_probe || null);
+};
+
+const saveBackend = async () => {
+  await chrome.storage.local.set({
+    [K.backendUrl]: $("backendUrl").value.trim().replace(/\/+$/, ""),
+    [K.backendKey]: $("backendKey").value.trim(),
+    [K.backendTwofa]: $("backendTwofa").value.trim(),
+  });
+};
+
+$("backendRun").addEventListener("click", async () => {
+  await saveBackend();
+  const btn = $("backendRun");
+  btn.disabled = true;
+  btn.textContent = "Running preset…";
+  $("backendBadge").textContent = "running";
+  $("backendBadge").className = "badge grey";
+  $("backendStatus").textContent = "Getting the bot account info and starting the Instagram signup…";
+  setStatus("Backend preset running…", "info");
+  let result = null;
+  try {
+    result = await chrome.runtime.sendMessage({ action: "ig.backend.preset" });
+  } catch (e) {
+    result = { ok: false, error: e.message };
+  }
+  renderBackend(result);
+  btn.disabled = false;
+  btn.textContent = "Run create-task preset";
+  if (result && result.ok && result.started) {
+    setStatus("Preset started — account creation is running in Instagram.", "ok");
+    log("Backend preset started for " + ((result.account && result.account.email) || "account"));
+  } else if (result && result.ok) {
+    setStatus("Backend preset " + (result.completed ? "completed." : "incomplete."), result.completed ? "ok" : "warn");
+    log("Backend preset " + (result.status || "done"));
+  } else {
+    setStatus("Backend preset failed: " + ((result && result.error) || "unknown"), "err");
+    log("Backend preset failed: " + ((result && result.error) || "unknown"));
+  }
+});
+
+$("backendBalance").addEventListener("click", async () => {
+  await saveBackend();
+  $("backendProbe").textContent = "sending /balance…";
+  const r = await chrome.runtime.sendMessage({ action: "ig.backend.balance" }).catch((e) => ({ ok: false, error: e.message }));
+  renderProbe(r && r.ok ? { command: "/balance", reply: r.reply } : { command: "/balance", error: (r && r.error) || "unknown" });
+  setStatus(r && r.ok ? "Bot balance: " + (r.reply || "no reply") : "Balance failed: " + ((r && r.error) || "unknown"), r && r.ok ? "ok" : "err");
+});
+
+$("backendCancel").addEventListener("click", async () => {
+  await saveBackend();
+  $("backendProbe").textContent = "sending /cancel…";
+  const r = await chrome.runtime.sendMessage({ action: "ig.backend.cancel" }).catch((e) => ({ ok: false, error: e.message }));
+  renderProbe(r && r.ok ? { command: "/cancel", reply: r.reply } : { command: "/cancel", error: (r && r.error) || "unknown" });
+  setStatus(r && r.ok ? "Bot cancel sent." : "Cancel failed: " + ((r && r.error) || "unknown"), r && r.ok ? "warn" : "err");
+});
+
+$("backendForce").addEventListener("click", async () => {
+  await saveBackend();
+  $("backendProbe").textContent = "force stopping every task…";
+  const r = await chrome.runtime.sendMessage({ action: "ig.backend.force" }).catch((e) => ({ ok: false, error: e.message }));
+  if (r && r.ok) {
+    renderBackend(r);
+    renderProbe({ command: "/force", reply: r.message || "stopped" });
+    setStatus("All backend tasks stopped. Session and cookies cleared.", "warn");
+  } else {
+    renderProbe({ command: "/force", error: (r && r.error) || "unknown" });
+    setStatus("Force stop failed: " + ((r && r.error) || "unknown"), "err");
+  }
+});
+
+$("backendTest").addEventListener("click", async () => {
+  await saveBackend();
+  $("backendStatus").textContent = "Testing backend…";
+  const r = await chrome.runtime.sendMessage({ action: "ig.backend.health" }).catch((e) => ({ ok: false, error: e.message }));
+  if (r && r.ok) {
+    const h = r.health || {};
+    const tg = h.telegram || {};
+    $("backendStatus").textContent =
+      "Connected to " + (h.service || "backend") +
+      " · Telegram " + (tg.connected ? "connected" : "offline") +
+      " · target " + (tg.target_configured ? "configured" : "missing");
+    setStatus("Backend reachable.", "ok");
+  } else {
+    $("backendStatus").textContent = "Backend test failed: " + ((r && r.error) || "unknown");
+    setStatus("Backend test failed.", "err");
+  }
+});
+
+$("backendStop").addEventListener("click", async () => {
+  await saveBackend();
+  $("backendStatus").textContent = "Stopping backend session…";
+  const r = await chrome.runtime.sendMessage({ action: "ig.backend.stop" }).catch((e) => ({ ok: false, error: e.message }));
+  if (r && r.ok) {
+    $("backendStatus").textContent = "Backend session stopped.";
+    setStatus("Backend session stopped.", "warn");
+  } else {
+    $("backendStatus").textContent = "Stop failed: " + ((r && r.error) || "unknown");
+    setStatus("Backend stop failed.", "err");
+  }
+});
+
+for (const id of ["backendUrl", "backendKey", "backendTwofa"]) {
+  $(id).addEventListener("change", saveBackend);
+}
+
+$("backendLoop").addEventListener("change", async () => {
+  await chrome.storage.local.set({ ig_backend_loop: $("backendLoop").checked });
+  setStatus($("backendLoop").checked ? "Backend loop on." : "Backend loop off.", "warn");
+});
+
+/* ---------------- create account ---------------- */
+
+const SU = {
+  email: "ig_signup_email",
+  name: "ig_signup_name",
+  user: "ig_signup_user",
+  pass: "ig_signup_pass",
+  auto: "ig_signup_auto",
+  retries: "ig_create_retries",
+  cooldown: "ig_cooldown_min",
+  wallMode: "ig_wall_mode",
+};
+
+const saveSignup = async () => {
+  await chrome.storage.local.set({
+    [SU.email]: $("suEmail").value.trim(),
+    [SU.name]: $("suName").value.trim(),
+    [SU.user]: $("suUser").value.trim(),
+    [SU.pass]: $("suPass").value.trim(),
+    [SU.auto]: $("suAuto").checked,
+    [SU.retries]: Math.min(20, Math.max(1, parseInt($("suRetries").value, 10) || 5)),
+    [SU.cooldown]: Math.min(240, Math.max(0, parseInt($("suCooldown").value, 10) || 0)),
+    [SU.wallMode]: $("suWallMode").value === "pause" ? "pause" : "retry",
+  });
+};
+
+const loadSignup = async () => {
+  const r = await chrome.storage.local.get([
+    SU.email, SU.name, SU.user, SU.pass, SU.auto, SU.retries, SU.cooldown, SU.wallMode,
+  ]);
+  if (r[SU.email]) $("suEmail").value = r[SU.email];
+  if (r[SU.name]) $("suName").value = r[SU.name];
+  if (r[SU.user]) $("suUser").value = r[SU.user];
+  if (r[SU.pass]) $("suPass").value = r[SU.pass];
+  $("suAuto").checked = !!r[SU.auto];
+  $("suRetries").value = r[SU.retries] || 5;
+  $("suCooldown").value = r[SU.cooldown] || 0;
+  $("suWallMode").value = r[SU.wallMode] === "pause" ? "pause" : "retry";
+};
+
+$("suAuto").addEventListener("change", renderMail);
+
+$("suGenEmail").addEventListener("click", async () => {
+  if (!providerInfo(mailState.provider).auto) {
+    setStatus("Custom mail service — type your own email address.", "warn");
+    return;
+  }
+  setStatus("Getting a fresh address…", "info");
+  const r = await chrome.runtime.sendMessage({ action: "ig.mail.box.new" }).catch(() => null);
+  await refreshMail();
+  if (r && r.ok) {
+    $("suEmail").value = r.email;
+    $("suAuto").checked = true;
+    await saveSignup();
+    setStatus("Temp address: " + r.email, "ok");
+    log("Temp address: " + r.email);
+  } else {
+    setStatus("Could not get an address: " + ((r && r.error) || "unknown"), "err");
+  }
+});
+
+$("createBtn").addEventListener("click", async () => {
+  const email = $("suEmail").value.trim();
+  const autoEmail = providerInfo(mailState.provider).auto;
+  if (!email && !autoEmail) {
+    setStatus("Enter a signup email or enable the mail service.", "err");
+    return;
+  }
+
+  await saveSignup();
+  setStatus("Starting account creation…", "info");
+  log("Create account requested.");
+
+  const tab = await ensureInstagramTab();
+  const ready = await waitForTabReady(tab.id);
+
+  const payload = {
+    action: "createAccount",
+    email,
+    fullName: $("suName").value.trim() || "Alex Morgan",
+    username: $("suUser").value.trim(),
+    password: $("suPass").value.trim(),
+    autoEmail,
+  };
+
+  let resp = await sendToTab(ready.id, payload);
+  if (!resp || !resp.ok) {
+    log("Content script not reachable, injecting…");
+    if (await injectContent(ready.id)) {
+      await new Promise((r) => setTimeout(r, 800));
+      resp = await sendToTab(ready.id, payload);
+    }
+  }
+
+  if (resp && resp.ok) {
+    setStatus("Creating account" + (resp.email ? " with " + resp.email : "") + "…", "ok");
+    log("Create account started" + (resp.email ? " (" + resp.email + ")" : ""));
+  } else {
+    setStatus("Could not start: " + ((resp && resp.error) || "unknown error"), "err");
+    log("Create failed: " + ((resp && resp.error) || "unknown"));
+  }
+});
+
+/* ---------------- background events ---------------- */
+
+chrome.runtime.onMessage.addListener((msg) => {
+  if (!msg) return;
+  if (msg.action === "log") {
+    log(String(msg.msg || "").replace(/^\[content\]\s*/, ""));
+  }
+  if (msg.action === "pause") {
+    setStatus("Paused — solve the challenge in the browser.", "warn");
+    log("Paused: " + (msg.label || "challenge"));
+  }
+  if (msg.action === "ig.mail.updated") {
+    mailState = { ...mailState, ...(msg.state || {}) };
+    renderMail();
+  }
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local") return;
+  if (changes[K.mailInbox] || changes[K.mailBox] || changes[K.mailProvider]) refreshMail();
+  if (changes[K.backendLast]) renderBackend(changes[K.backendLast].newValue || null);
+  if (changes.ig_backend_probe) renderProbe(changes.ig_backend_probe.newValue || null);
+});
+
+/* ---------------- init ---------------- */
+
+(async () => {
+  await loadProviders();
+  await loadSaved();
+  await loadSignup();
+  await loadBackend();
+  await refreshMail();
+  await renderTwofaCode();
+  setInterval(renderTwofaCode, 1000);
+
+  const r = await chrome.runtime.sendMessage({ action: "getLogs" }).catch(() => null);
+  if (r && r.logs) {
+    for (const entry of r.logs.slice(-40)) {
+      log(String(entry.msg || "").replace(/^\[content\]\s*/, ""));
+    }
+  }
+})();
