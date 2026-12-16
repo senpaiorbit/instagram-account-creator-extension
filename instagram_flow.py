@@ -292,27 +292,41 @@ class InstagramSignup:
         try:
             selects = self.page.locator("select")
             count = await selects.count()
-            visible = []
+            month = day = year = None
             for index in range(count):
                 select = selects.nth(index)
                 try:
-                    if await select.is_visible():
-                        visible.append(select)
+                    if not await select.is_visible():
+                        continue
+                    labels = await select.evaluate(
+                        "el => Array.from(el.options).map((o) => (o.textContent || '').trim())"
+                    )
                 except Exception:
-                    pass
-            if len(visible) >= 3:
-                for index, values in enumerate((("May", "5", "05"), ("15",), ("1993",))):
-                    select = visible[index]
-                    for value in values:
-                        try:
-                            await select.select_option(label=value)
-                            break
-                        except Exception:
-                            try:
-                                await select.select_option(value=value)
-                                break
-                            except Exception:
-                                pass
+                    continue
+                if "January" in labels and "May" in labels:
+                    month = select
+                elif "1" in labels and "31" in labels:
+                    day = select
+                elif "1993" in labels:
+                    year = select
+            if month and day and year:
+                for select, values in (
+                    (month, ("May", "5", "05")),
+                    (day, ("15",)),
+                    (year, ("1993",)),
+                ):
+                    await select.evaluate(
+                        """(el, values) => {
+                            const opt = Array.from(el.options).find((o) =>
+                                values.includes((o.textContent || '').trim()) || values.includes(o.value)
+                            );
+                            if (!opt) return false;
+                            el.value = opt.value;
+                            for (const type of ['input', 'change', 'blur']) el.dispatchEvent(new Event(type, {bubbles: true}));
+                            return true;
+                        }""",
+                        list(values),
+                    )
                 return True
         except Exception:
             pass
