@@ -289,6 +289,23 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await update.message.reply_text(await browser.status())
 
 
+async def backend_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await guard(update):
+        return
+    lines = [
+        f"Render service: {os.environ.get('RENDER_SERVICE_ID') or 'local'}",
+        f"Backend URL: {os.environ.get('RENDER_EXTERNAL_URL') or 'local'}",
+        f"Job: {last_job.get('status')}",
+        f"Loop: {'running' if loop_stop and not loop_stop.is_set() else 'stopped'}",
+        f"Browser: {'connected' if browser.browser and browser.browser.is_connected() else 'closed'}",
+    ]
+    if last_job.get("error"):
+        lines.append(f"Last error: {last_job['error'].splitlines()[0]}")
+    if last_job.get("account"):
+        lines.append(f"Last account: {last_job['account']}")
+    await update.message.reply_text("\n".join(lines))
+
+
 async def screenshot_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await guard(update):
         return
@@ -611,6 +628,7 @@ def main() -> None:
     application.add_handler(CommandHandler("help", help_command))
     application.add_handler(CommandHandler("open", open_command))
     application.add_handler(CommandHandler("status", status_command))
+    application.add_handler(CommandHandler("backend", backend_command))
     application.add_handler(CommandHandler("screenshot", screenshot_command))
     application.add_handler(CommandHandler("stop", stop_command))
     application.add_handler(CommandHandler("create", create_command))
