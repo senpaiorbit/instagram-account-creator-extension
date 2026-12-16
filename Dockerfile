@@ -6,7 +6,7 @@ ENV PYTHONUNBUFFERED=1 \
     PORT=10000
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && apt-get install -y --no-install-recommends ca-certificates curl libatomic1 \
     && curl -fsSL -o /usr/local/bin/lightpanda \
        https://github.com/lightpanda-io/browser/releases/download/1.0.9/lightpanda-x86_64-linux \
     && chmod +x /usr/local/bin/lightpanda \
