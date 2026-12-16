@@ -488,6 +488,17 @@ async def run_webhook(application: Application) -> None:
                 if browser.page and not browser.page.is_closed()
                 else None
             ),
+            "form_values": (
+                await browser.page.evaluate(
+                    """() => Array.from(document.querySelectorAll('input,select,button')).map((el) => ({
+                        tag: el.tagName, type: el.type || '', name: el.name || '',
+                        aria: el.getAttribute('aria-label') || '', value: el.value || '',
+                        text: (el.innerText || '').trim().slice(0, 40), disabled: !!el.disabled
+                    })).slice(0, 80)"""
+                )
+                if browser.page and not browser.page.is_closed()
+                else None
+            ),
             "job_running": bool(job_task and not job_task.done()),
             "last_job": last_job,
             "loop_running": bool(loop_stop and not loop_stop.is_set()),
