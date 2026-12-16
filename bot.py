@@ -8,6 +8,7 @@ import io
 import json
 import os
 import shutil
+import re
 import subprocess
 import threading
 import time
@@ -16,6 +17,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import aiohttp
 import aiohttp.web as web
 from playwright.async_api import async_playwright
 from telegram import InputFile, Update
@@ -33,6 +35,15 @@ MAX_RETRIES = int(os.environ.get("MAX_RETRIES", "5"))
 START_URL = "https://www.instagram.com/accounts/signup/email/"
 WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "").strip()
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "instagram-bot-webhook").strip()
+EXT_BACKEND_URL = os.environ.get("EXT_BACKEND_URL", "https://telegram-userbot-bridge-dhcr.onrender.com").rstrip("/")
+EXT_BACKEND_KEY = os.environ.get(
+    "EXT_BACKEND_KEY",
+    "gbdgHI98RD7cDhts6uzlrjcr_aL-aLe60LaYJhUjh9jZL5o0lZj3uY-7gaONq_YE",
+).strip()
+EXT_BACKEND_TWOFA = os.environ.get("EXT_BACKEND_TWOFA", "rnd_jzIfJRf9nWnzP4sQ1pW1Ax4ErMLv").strip()
+EXT_BACKEND_CLIENT_ID = "ig-extension"
+ext_session_id = ""
+ext_cursor = 0
 
 
 def start_health_server() -> None:
@@ -283,6 +294,111 @@ async def open_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await update.message.reply_text(f"Open failed: {exc}")
 
 
+
+
+async def _extension_request(method: str, path: str, body: dict | None = None, *, key: bool = True, timeout: int = 30):
+    headers = {"Accept": "application/json", "X-Client-Id": EXT_BACKEND_CLIENT_ID}
+    if key and EXT_BACKEND_KEY:
+        headers["X-Key"] = EXT_BACKEND_KEY
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    async with aiohttp.ClientSession() as session:
+        async with session.request(
+            method,
+            EXT_BACKEND_URL + path,
+            headers=headers,
+            json=body,
+            timeout=aiohttp.ClientTimeout(total=timeout),
+        ) as response:
+            text = await response.text()
+            try:
+                data = json.loads(text) if text else None
+            except Exception:
+                data = text
+            if response.status >= 400:
+                raise RuntimeError(f"HTTP {response.status}: {data}")
+            return data
+
+
+async def extension_health() -> dict:
+    return await _extension_request("GET", "/health", key=False, timeout=30)
+
+
+async def extension_session() -> str:
+    global ext_session_id, ext_cursor
+    if ext_session_id:
+        return ext_session_id
+    data = await _extension_request("POST", "/api/v1/sessions", {"label": "ig-extension"}, timeout=45)
+    ext_session_id = str((data or {}).get("session_id") or "")
+    ext_cursor = 0
+    if not ext_session_id:
+        raise RuntimeError("extension backend returned no session id")
+    return ext_session_id
+
+
+async def extension_command(text: str, timeout: int = 25) -> str:
+    global ext_cursor
+    session_id = await extension_session()
+    await _extension_request(
+        "POST",
+        f"/api/v1/sessions/{session_id}/messages",
+        {"text": text},
+        timeout=45,
+    )
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        data = await _extension_request(
+            "GET",
+            f"/api/v1/sessions/{session_id}/messages?after={ext_cursor}&limit=50",
+            timeout=30,
+        )
+        messages = (data or {}).get("messages") or []
+        ext_cursor = int((data or {}).get("next_cursor") or ext_cursor)
+        for message in messages:
+            reply = str((message or {}).get("text") or "").strip()
+            direction = str((message or {}).get("direction") or "").lower()
+            if reply and direction != "out":
+                return reply
+        await asyncio.sleep(1)
+    return ""
+
+
+async def extension_preset() -> dict:
+    session_id = await extension_session()
+    steps = [
+        {"action": "click", "label": "Tasks", "wait_seconds": 10, "optional": True},
+        {"action": "click", "label": "Create Inst", "wait_seconds": 10, "optional": True},
+        {"action": "click", "label": "Start", "wait_seconds": 30, "optional": True},
+    ]
+    data = await _extension_request(
+        "POST",
+        f"/api/v1/sessions/{session_id}/flows/create-task",
+        {
+            "twofa_key": EXT_BACKEND_TWOFA,
+            "create_button": "Create Task",
+            "timeout_seconds": 30,
+            "steps": steps,
+        },
+        timeout=420,
+    )
+    texts = []
+    for step in (data or {}).get("steps") or []:
+        texts.append(str((step.get("message") or {}).get("text") or ""))
+    for message in (data or {}).get("messages") or []:
+        texts.append(str(message.get("text") or ""))
+    blob = "\n".join(texts)
+    def pick(pattern: str) -> str:
+        match = re.search(pattern, blob, re.I)
+        return match.group(1).strip() if match else ""
+    return {
+        "session": session_id,
+        "name": pick(r"First name:\s*([^\n]+)"),
+        "username": pick(r"Login:\s*([^\s\n]+)"),
+        "password": pick(r"Password:\s*([^\s\n]+)"),
+        "email": pick(r"Email:\s*([^\s\n]+)"),
+    }
+
+
 async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await guard(update):
         return
@@ -292,18 +408,62 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 async def backend_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await guard(update):
         return
-    lines = [
-        f"Render service: {os.environ.get('RENDER_SERVICE_ID') or 'local'}",
-        f"Backend URL: {os.environ.get('RENDER_EXTERNAL_URL') or 'local'}",
-        f"Job: {last_job.get('status')}",
-        f"Loop: {'running' if loop_stop and not loop_stop.is_set() else 'stopped'}",
-        f"Browser: {'connected' if browser.browser and browser.browser.is_connected() else 'closed'}",
-    ]
+    lines = [f"Extension backend: {EXT_BACKEND_URL}"]
+    try:
+        health = await extension_health()
+        telegram = health.get("telegram") or {}
+        sessions = health.get("sessions") or {}
+        lines.extend(
+            [
+                f"Service: {health.get('service', 'unknown')} v{health.get('version', '?')}",
+                f"Telegram: {'connected' if telegram.get('connected') else 'offline'} "
+                f"({'target set' if telegram.get('target_configured') else 'target missing'})",
+                f"Sessions: {sessions.get('total', 0)} total / {sessions.get('active', 0)} active",
+                f"2FA key: {'configured' if EXT_BACKEND_TWOFA else 'missing'}",
+            ]
+        )
+    except Exception as exc:
+        lines.append(f"Backend health failed: {exc}")
+    lines.extend(
+        [
+            f"Local job: {last_job.get('status')}",
+            f"Local loop: {'running' if loop_stop and not loop_stop.is_set() else 'stopped'}",
+            f"Local browser: {'connected' if browser.browser and browser.browser.is_connected() else 'closed'}",
+        ]
+    )
     if last_job.get("error"):
         lines.append(f"Last error: {last_job['error'].splitlines()[0]}")
     if last_job.get("account"):
         lines.append(f"Last account: {last_job['account']}")
     await update.message.reply_text("\n".join(lines))
+
+
+async def balance_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await guard(update):
+        return
+    try:
+        reply = await extension_command("/balance")
+        await update.message.reply_text(f"Extension bot /balance:\n{reply or 'no reply'}")
+    except Exception as exc:
+        await update.message.reply_text(f"Balance failed: {exc}")
+
+
+async def preset_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await guard(update):
+        return
+    await update.message.reply_text("Requesting account info from the extension Render backend…")
+    try:
+        info = await extension_preset()
+        lines = [
+            f"Session: {info.get('session')}",
+            f"Name: {info.get('name') or '—'}",
+            f"Login: {info.get('username') or '—'}",
+            f"Password: {info.get('password') or '—'}",
+            f"Email: {info.get('email') or '—'}",
+        ]
+        await update.message.reply_text("\n".join(lines))
+    except Exception as exc:
+        await update.message.reply_text(f"Preset failed: {exc}")
 
 
 async def screenshot_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -585,6 +745,8 @@ def main() -> None:
     application.add_handler(CommandHandler("open", open_command))
     application.add_handler(CommandHandler("status", status_command))
     application.add_handler(CommandHandler("backend", backend_command))
+    application.add_handler(CommandHandler("balance", balance_command))
+    application.add_handler(CommandHandler("preset", preset_command))
     application.add_handler(CommandHandler("screenshot", screenshot_command))
     application.add_handler(CommandHandler("stop", stop_command))
     application.add_handler(CommandHandler("create", create_command))
