@@ -289,6 +289,33 @@ class InstagramSignup:
         )
 
     async def set_birthday(self) -> bool:
+        try:
+            selects = self.page.locator("select")
+            count = await selects.count()
+            visible = []
+            for index in range(count):
+                select = selects.nth(index)
+                try:
+                    if await select.is_visible():
+                        visible.append(select)
+                except Exception:
+                    pass
+            if len(visible) >= 3:
+                for index, values in enumerate((("May", "5", "05"), ("15",), ("1993",))):
+                    select = visible[index]
+                    for value in values:
+                        try:
+                            await select.select_option(label=value)
+                            break
+                        except Exception:
+                            try:
+                                await select.select_option(value=value)
+                                break
+                            except Exception:
+                                pass
+                return True
+        except Exception:
+            pass
         info = await self.input_info("birthday")
         if info.get("found") and info.get("type") == "date":
             return await self.set_input("birthday", BIRTHDAY)
