@@ -448,36 +448,61 @@ class InstagramSignup:
     async def setup_2fa(self) -> str:
         await self.page.goto(TWOFA_URL, wait_until="domcontentloaded", timeout=60000)
         await asyncio.sleep(4)
-        await self.handle_reauth()
-        text = await self.body_text()
-        if "two-factor authentication is on" in text or "two-factor authentication is enabled" in text:
-            await self.log("2FA is on — turning it off before setup")
-            await self.turn_off_2fa()
-            await asyncio.sleep(2)
-        for _ in range(3):
+        deadline = time.monotonic() + 180
+        turned_off = False
+        key_saved = False
+        while time.monotonic() < deadline:
+            if self.stop.is_set():
+                return self.account.twofa_secret
             await self.handle_reauth()
-            if await self.click("Add", "Set up two-factor authentication", "Set up", "Get started", "Manage authentication", exact=False):
-                await asyncio.sleep(1.5)
-            if await self.click("Authentication app", "Authenticator app", exact=False):
-                await asyncio.sleep(1.5)
-            if await self.click("Add", "Set up", "Next", "Get started", exact=False):
-                await asyncio.sleep(1.5)
-            if await self.input_info("device").get("found"):
-                await self.set_input("device", "Instagram Account Creator")
-                await self.click("Next", "Continue", exact=True)
-                await asyncio.sleep(2)
+            text = await self.body_text()
+            if "set up extra protection" in text:
+                if await self.click("Get started", exact=True):
+                    await asyncio.sleep(1)
+                    continue
+            if "choose how to confirm" in text or "help protect your account" in text:
+                await self.click("Authentication app", "Authenticator app", exact=False)
+                if await self.click("Continue", "Next", exact=True):
+                    await asyncio.sleep(1)
+                    continue
+            if not turned_off and ("two-factor authentication is on" in text or "two-factor authentication is enabled" in text):
+                await self.log("2FA is on — turning it off before setup")
+                await self.turn_off_2fa()
+                turned_off = True
+                await asyncio.sleep(1)
+                continue
+            if "two-factor authentication is off" in text or "set up two-factor authentication" in text:
+                turned_off = True
+            if key_saved and ("two-factor authentication is on" in text or "two-factor authentication is enabled" in text):
+                return self.account.twofa_secret
+
             secret = await self.find_secret()
             if secret:
                 self.account.twofa_secret = secret
-                code = pyotp.TOTP(secret).now()
                 if await self.input_info("code").get("found"):
+                    code = pyotp.TOTP(secret).now()
                     await self.set_input("code", code)
-                    await self.click("Next", "Done", "Confirm", "Continue", exact=True)
+                    await asyncio.sleep(0.3)
+                    submitted = await self.click("Next", "Done", "Confirm", "Continue", exact=True)
                     await asyncio.sleep(2)
-                text = await self.body_text()
-                if "two-factor authentication is on" in text or "set up" in text or "authentication app" in text:
-                    return secret
-            await self.click("Can't scan", "Can’t scan", "Enter key manually", "Set up manually", "Next", exact=False)
+                    if not submitted:
+                        await self.page.keyboard.press("Enter")
+                    key_saved = True
+                    continue
+
+            if await self.click("Can't scan", "Can’t scan", "Enter key manually", "Enter the key manually", "Show setup key", "Get setup key", exact=False):
+                await asyncio.sleep(1)
+                continue
+
+            if await self.input_info("device").get("found"):
+                await self.set_input("device", "Instagram Account Creator")
+                await self.click("Next", "Continue", exact=True)
+                await asyncio.sleep(1.5)
+                continue
+
+            if await self.click("Add", "Set up", "Set up two-factor authentication", "Get started", "Manage authentication", "Authentication app", "Authenticator app", exact=False):
+                await asyncio.sleep(1.5)
+                continue
             await asyncio.sleep(1.5)
         return self.account.twofa_secret
 
@@ -516,5 +541,8 @@ class InstagramSignup:
         match = re.search(r"otpauth://totp/[^?]*\?[^\"']*secret=([A-Z2-7]{16,64})", html or "", re.I)
         if match:
             return match.group(1).upper()
-        match = re.search(r"(?:setup key|secret key|manual key|authentication key|key)[^A-Z2-7]{0,80}([A-Z2-7]{16,64})", text or "", re.I)
+        grouped = re.search(r"\b(?:[A-Z2-7]{4}[\s-]){3,}[A-Z2-7]{4}\b", text or "", re.I)
+        if grouped:
+            return re.sub(r"[\s-]", "", grouped.group(0)).upper()
+        match = re.search(r"(?:secret(?:\s*key)?|setup key|manual key|authentication key)\s*[:=]?\s*([A-Z2-7]{16,64})", text or "", re.I)
         return match.group(1).upper() if match else ""
