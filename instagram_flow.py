@@ -17,8 +17,6 @@ from typing import Awaitable, Callable
 import pyotp
 from playwright.async_api import Page
 
-from instatempmail import InstaTempMail
-from mailtm import MailTM, Mailbox
 
 SIGNUP_URL = "https://www.instagram.com/accounts/signup/email/"
 TWOFA_URL = "https://accountscenter.instagram.com/password_and_security/two_factor/?theme=dark&entry_point=app_settings"
@@ -101,13 +99,11 @@ class InstagramSignup:
         account_dir: Path | None = None,
     ) -> None:
         self.page = page
-        self.mail = MailTM()
-        self.alt_mail = InstaTempMail()
         self.notify = notify or (lambda _: asyncio.sleep(0))
+        self.code_provider = None
         self.max_retries = max(1, min(20, max_retries))
         self.account_dir = account_dir or Path("/tmp/instagram-accounts")
         self.account = Account()
-        self.mailbox: Mailbox | None = None
         self.stop = asyncio.Event()
         self.code_tried = False
         self.initial_submitted = False
@@ -364,13 +360,17 @@ class InstagramSignup:
         return False
 
     async def wait_for_code(self) -> str:
-        if not self.mailbox:
+        if self.code_provider:
+            for digits in (6, 8):
+                try:
+                    code = await self.code_provider(digits)
+                except Exception as exc:
+                    await self.log(f"backend code fetch failed: {exc}")
+                    code = ""
+                if code:
+                    return code
             return ""
-        code = await self.mail.wait_for_code(self.mailbox, timeout=90)
-        if code:
-            return code
-        await self.click("Resend", "Resend code", "I didn't get a code", "I didn’t get a code", exact=False)
-        return await self.mail.wait_for_code(self.mailbox, timeout=45)
+        return ""
 
     async def initial_form(self) -> bool:
         if self.initial_submitted:
@@ -540,22 +540,22 @@ class InstagramSignup:
         except Exception:
             pass
 
-    async def run(self) -> Account:
+    async def run(self, account: Account | None = None) -> Account:
         self.account_dir.mkdir(parents=True, exist_ok=True)
+        if not account or not account.email:
+            raise RuntimeError("no account info from extension Render backend")
         last_error = ""
         for attempt in range(1, self.max_retries + 1):
             self.attempt = attempt
             self.code_tried = False
             self.initial_submitted = False
-            self.account = Account(password=random_password(), username=random_username())
+            self.account = Account(
+                email=account.email,
+                username=account.username or random_username(),
+                password=account.password or random_password(),
+                full_name=account.full_name or FULL_NAME,
+            )
             try:
-                try:
-                    self.mailbox = await self.mail.new_mailbox()
-                except Exception as exc:
-                    await self.log(f"mail.tm unavailable ({exc}); using instatempmail")
-                    self.mail = self.alt_mail
-                    self.mailbox = await self.mail.new_mailbox()
-                self.account.email = self.mailbox.email
                 await self.log(f"attempt {attempt}/{self.max_retries}: {self.account.email}")
                 await self._attempt()
                 await self.log("account created; setting up 2FA")

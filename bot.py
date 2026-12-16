@@ -23,7 +23,7 @@ from playwright.async_api import async_playwright
 from telegram import InputFile, Update
 from telegram.ext import Application, CommandHandler, ContextTypes
 
-from instagram_flow import InstagramSignup
+from instagram_flow import Account, InstagramSignup
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 ALLOWED_CHAT_ID = int(os.environ.get("ALLOWED_CHAT_ID", "7183111659"))
@@ -45,6 +45,7 @@ EXT_BACKEND_CLIENT_ID = "ig-extension"
 ext_session_id = ""
 ext_cursor = 0
 ext_last: dict = {}
+backend_account: dict = {}
 
 
 def start_health_server() -> None:
@@ -372,14 +373,9 @@ async def extension_command(text: str, timeout: int = 25) -> str:
     return ""
 
 
-async def extension_preset() -> dict:
+async def _extension_flow(steps: list[dict], timeout: int = 420) -> dict:
     session_id = await extension_session()
-    steps = [
-        {"action": "click", "label": "Tasks", "wait_seconds": 10, "optional": True},
-        {"action": "click", "label": "Create Inst", "wait_seconds": 10, "optional": True},
-        {"action": "click", "label": "Start", "wait_seconds": 30, "optional": True},
-    ]
-    data = await _extension_request(
+    return await _extension_request(
         "POST",
         f"/api/v1/sessions/{session_id}/flows/create-task",
         {
@@ -388,24 +384,69 @@ async def extension_preset() -> dict:
             "timeout_seconds": 30,
             "steps": steps,
         },
-        timeout=420,
+        timeout=timeout,
     )
+
+
+def _flow_text(data: dict) -> str:
     texts = []
     for step in (data or {}).get("steps") or []:
         texts.append(str((step.get("message") or {}).get("text") or ""))
     for message in (data or {}).get("messages") or []:
         texts.append(str(message.get("text") or ""))
-    blob = "\n".join(texts)
+    return "\n".join(texts)
+
+
+async def extension_preset() -> dict:
+    global backend_account
+    data = await _extension_flow(
+        [
+            {"action": "click", "label": "Tasks", "wait_seconds": 10, "optional": True},
+            {"action": "click", "label": "Create Inst", "wait_seconds": 10, "optional": True},
+            {"action": "click", "label": "Start", "wait_seconds": 30, "optional": True},
+        ]
+    )
+    blob = _flow_text(data)
+
     def pick(pattern: str) -> str:
         match = re.search(pattern, blob, re.I)
         return match.group(1).strip() if match else ""
-    return {
-        "session": session_id,
+
+    backend_account = {
+        "session": ext_session_id,
         "name": pick(r"First name:\s*([^\n]+)"),
         "username": pick(r"Login:\s*([^\s\n]+)"),
         "password": pick(r"Password:\s*([^\s\n]+)"),
         "email": pick(r"Email:\s*([^\s\n]+)"),
     }
+    return backend_account
+
+
+async def extension_code(digits: int = 6) -> str:
+    label = "Get code" if digits == 6 else "Get extra email code"
+    data = await _extension_flow(
+        [{"action": "click", "label": label, "wait_seconds": 45, "optional": True}],
+        timeout=120,
+    )
+    blob = _flow_text(data)
+    match = re.search(rf"(?<!\d)(\d{{{digits}}})(?!\d)", blob)
+    if match:
+        return match.group(1)
+
+    session_id = await extension_session()
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        messages = await _extension_request(
+            "GET",
+            f"/api/v1/sessions/{session_id}/messages?after=0&limit=50",
+            timeout=30,
+        )
+        blob = _flow_text(messages)
+        match = re.search(rf"(?<!\d)(\d{{{digits}}})(?!\d)", blob)
+        if match:
+            return match.group(1)
+        await asyncio.sleep(2)
+    return ""
 
 
 async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -513,6 +554,17 @@ async def create_one(chat_id: int, context: ContextTypes.DEFAULT_TYPE, notify) -
     last_job = {"status": "running", "error": None, "account": None, "started": time.time()}
     for connection_attempt in range(3):
         try:
+            await notify("Getting account info from the extension Render backend…")
+            backend = await extension_preset()
+            if not backend.get("email") or not backend.get("username"):
+                raise RuntimeError("extension backend did not return account info")
+            await notify(f"Backend account: {backend['email']} / @{backend['username']}")
+            seed = Account(
+                email=backend["email"],
+                username=backend["username"],
+                password=backend.get("password") or "",
+                full_name=backend.get("name") or "",
+            )
             page = await browser.new_session()
             flow = InstagramSignup(
                 page,
@@ -520,9 +572,10 @@ async def create_one(chat_id: int, context: ContextTypes.DEFAULT_TYPE, notify) -
                 max_retries=MAX_RETRIES,
                 account_dir=ACCOUNT_DIR,
             )
+            flow.code_provider = extension_code
             active_flow = flow
             await notify("Starting signup. This can take several minutes.")
-            account = await flow.run()
+            account = await flow.run(seed)
             last_job = {
                 "status": "done",
                 "error": None,
