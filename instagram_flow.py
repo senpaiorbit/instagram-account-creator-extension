@@ -8,6 +8,7 @@ import random
 import re
 import string
 import time
+import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -438,7 +439,7 @@ class InstagramSignup:
                 await asyncio.sleep(2)
             except Exception as exc:
                 last_error = str(exc)
-                await self.log(f"attempt error: {exc}")
+                await self.log(f"attempt error: {exc}\n{traceback.format_exc()}")
                 lowered = str(exc).lower()
                 if any(marker in lowered for marker in ("connection closed", "browser has been closed", "target closed", "websocket", "driver")):
                     raise
