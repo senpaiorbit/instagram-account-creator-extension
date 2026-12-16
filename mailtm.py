@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import aiohttp
 
 API = "https://api.mail.tm"
+FALLBACK_API = "https://api.mail.gw"
 ALPHABET = string.ascii_lowercase + string.digits
 
 
@@ -19,6 +20,7 @@ ALPHABET = string.ascii_lowercase + string.digits
 class Mailbox:
     email: str
     password: str
+    api: str = API
 
 
 def random_text(n: int) -> str:
@@ -41,55 +43,95 @@ class MailTM:
     def __init__(self, timeout: int = 30) -> None:
         self.timeout = aiohttp.ClientTimeout(total=timeout)
 
+    async def _domains(self, session: aiohttp.ClientSession, api: str) -> list[dict]:
+        for attempt in range(3):
+            try:
+                async with session.get(f"{api}/domains", headers={"Accept": "application/json"}) as response:
+                    if response.status >= 400:
+                        await response.text()
+                        raise RuntimeError(f"mail domains failed ({response.status})")
+                    data = await response.json(content_type=None)
+                if isinstance(data, list):
+                    domains = data
+                elif isinstance(data, dict):
+                    domains = data.get("hydra:member") or data.get("domains") or []
+                else:
+                    domains = []
+                domains = [d for d in domains if isinstance(d, dict) and d.get("domain")]
+                if domains:
+                    return domains
+            except Exception:
+                if attempt == 2:
+                    raise
+            await asyncio.sleep(1 + attempt)
+        return []
+
     async def new_mailbox(self) -> Mailbox:
         async with aiohttp.ClientSession(timeout=self.timeout) as session:
-            async with session.get(f"{API}/domains", headers={"Accept": "application/json"}) as response:
-                data = await response.json(content_type=None)
-            domains = data if isinstance(data, list) else data.get("hydra:member", [])
-            domain = next((d.get("domain") for d in domains if d.get("isActive")), None) or domains[0]["domain"]
-
-            for _ in range(5):
-                mailbox = Mailbox(email=f"ig{random_text(10)}@{domain}", password=random_text(18) + "Aa1")
-                async with session.post(
-                    f"{API}/accounts",
-                    json={"address": mailbox.email, "password": mailbox.password},
-                    headers={"Accept": "application/json"},
-                ) as response:
-                    if response.status in (200, 201):
-                        return mailbox
-                    await response.text()
-            raise RuntimeError("mail.tm refused to create a mailbox")
+            last_error: Exception | None = None
+            for api in (API, FALLBACK_API):
+                try:
+                    domains = await self._domains(session, api)
+                    if not domains:
+                        raise RuntimeError("mail domains empty")
+                    domain = next((d.get("domain") for d in domains if d.get("isActive")), None) or domains[0]["domain"]
+                    for _ in range(5):
+                        mailbox = Mailbox(
+                            email=f"ig{random_text(10)}@{domain}",
+                            password=random_text(18) + "Aa1",
+                            api=api,
+                        )
+                        async with session.post(
+                            f"{api}/accounts",
+                            json={"address": mailbox.email, "password": mailbox.password},
+                            headers={"Accept": "application/json"},
+                        ) as response:
+                            if response.status in (200, 201):
+                                return mailbox
+                            await response.text()
+                    raise RuntimeError(f"{api} refused to create a mailbox")
+                except Exception as exc:
+                    last_error = exc
+            raise RuntimeError(f"mail provider unavailable: {last_error}")
 
     async def _token(self, session: aiohttp.ClientSession, mailbox: Mailbox) -> str:
         async with session.post(
-            f"{API}/token",
+            f"{mailbox.api}/token",
             json={"address": mailbox.email, "password": mailbox.password},
             headers={"Accept": "application/json"},
         ) as response:
             if response.status >= 400:
-                raise RuntimeError(f"mail.tm login failed ({response.status})")
+                raise RuntimeError(f"mail login failed ({response.status})")
             data = await response.json(content_type=None)
+            if not isinstance(data, dict):
+                raise RuntimeError("mail login returned no token")
             return data.get("token", "")
 
     async def latest_code(self, mailbox: Mailbox) -> str:
         async with aiohttp.ClientSession(timeout=self.timeout) as session:
             token = await self._token(session, mailbox)
             headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
-            async with session.get(f"{API}/messages", headers=headers) as response:
+            async with session.get(f"{mailbox.api}/messages", headers=headers) as response:
                 data = await response.json(content_type=None)
-            messages = data if isinstance(data, list) else data.get("hydra:member", [])
+            if isinstance(data, list):
+                messages = data
+            elif isinstance(data, dict):
+                messages = data.get("hydra:member") or []
+            else:
+                messages = []
 
             for message in messages[:8]:
                 text = " ".join(str(message.get(k, "")) for k in ("subject", "intro"))
                 try:
-                    async with session.get(f"{API}/messages/{message['id']}", headers=headers) as response:
+                    async with session.get(f"{mailbox.api}/messages/{message['id']}", headers=headers) as response:
                         full = await response.json(content_type=None)
-                    for key in ("text", "html"):
-                        value = full.get(key)
-                        if isinstance(value, list):
-                            text += " " + " ".join(str(x) for x in value)
-                        elif value:
-                            text += " " + str(value)
+                    if isinstance(full, dict):
+                        for key in ("text", "html"):
+                            value = full.get(key)
+                            if isinstance(value, list):
+                                text += " " + " ".join(str(x) for x in value)
+                            elif value:
+                                text += " " + str(value)
                 except Exception:
                     pass
                 codes = codes_from(text)
