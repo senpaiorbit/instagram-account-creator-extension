@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Instagram Account Creator Extension</title>
+  <style>
+    :root { color-scheme: light; --ink: #111827; --muted: #5b6472; --line: #d9dee7; --accent: #0f766e; --bg: #f5f7f8; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    main { width: min(760px, calc(100% - 32px)); margin: 56px auto; background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 40px; }
+    h1 { font-size: clamp(1.8rem, 4vw, 2.6rem); line-height: 1.1; letter-spacing: -0.03em; margin: 0 0 12px; }
+    p { color: var(--muted); margin: 0 0 18px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 28px 0; }
+    a.button { display: inline-block; padding: 12px 18px; border-radius: 9px; background: var(--accent); color: #fff; text-decoration: none; font-weight: 650; }
+    a.secondary { background: #fff; color: var(--ink); border: 1px solid var(--line); }
+    h2 { font-size: 1.05rem; margin: 28px 0 8px; }
+    ol { margin: 0; padding-left: 22px; color: var(--muted); }
+    code { background: #eef1f4; border-radius: 5px; padding: 2px 6px; color: var(--ink); }
+    footer { color: var(--muted); font-size: 0.88rem; margin-top: 32px; border-top: 1px solid var(--line); padding-top: 18px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Instagram Account Creator</h1>
+    <p>Chrome MV3 extension for account creation, email verification, and Accounts Center 2FA setup.</p>
+    <div class="actions">
+      <a class="button" href="ig_account_creator_extension.zip" download>Download extension zip</a>
+      <a class="button secondary" href="https://github.com/senpaiorbit/instagram-account-creator-extension">View source on GitHub</a>
+    </div>
+    <h2>Install in Chrome</h2>
+    <ol>
+      <li>Download and unzip the extension.</li>
+      <li>Open <code>chrome://extensions</code> and enable Developer mode.</li>
+      <li>Choose <strong>Load unpacked</strong> and select the unzipped folder.</li>
+      <li>Open Instagram and use the floating menu.</li>
+    </ol>
+    <h2>Run with Playwright</h2>
+    <p>Use the runner from the GitHub repository:</p>
+    <p><code>python3 -m pip install -r requirements.txt</code><br>
+       <code>python3 -m playwright install chromium</code><br>
+       <code>python3 playwright_runner.py</code></p>
+    <footer>Chrome extensions run in the browser. This Render site hosts the downloadable build and instructions.</footer>
+  </main>
+</body>
+</html>
