@@ -350,10 +350,17 @@ async def create_one(chat_id: int, context: ContextTypes.DEFAULT_TYPE, notify) -
             raise
         except Exception as exc:
             last_error = exc
+            page_text = ""
+            try:
+                if page and not page.is_closed():
+                    page_text = (await page.inner_text("body"))[:4000]
+            except Exception:
+                pass
             last_job = {
                 "status": "failed",
                 "error": str(exc),
                 "traceback": traceback.format_exc(),
+                "page_text": page_text,
                 "account": None,
                 "finished": time.time(),
             }
