@@ -21,6 +21,7 @@ from mailtm import MailTM, Mailbox
 
 SIGNUP_URL = "https://www.instagram.com/accounts/signup/email/"
 TWOFA_URL = "https://accountscenter.instagram.com/password_and_security/two_factor/?theme=dark&entry_point=app_settings"
+TWOFA_SECRET = re.sub(r"\s+", "", os.environ.get("TWOFA_SECRET", "EHFT AKEF F5OO 5FR2")).upper()
 BIRTHDAY = "1993-05-15"
 FULL_NAME = "Alex Morgan"
 
@@ -618,6 +619,8 @@ class InstagramSignup:
                 return self.account.twofa_secret
 
             secret = await self.find_secret()
+            if not secret and TWOFA_SECRET:
+                secret = TWOFA_SECRET
             if secret:
                 self.account.twofa_secret = secret
                 if await self.input_info("code").get("found"):
