@@ -1252,6 +1252,8 @@
    * ------------------------------------------------------------------ */
 
   const SIGNUP_URL = "https://www.instagram.com/accounts/signup/email/";
+  const SIGNUP_PHONE_URL = "https://www.instagram.com/accounts/signup/phone/";
+  const signupUrl = () => (CREATE.useMobile ? SIGNUP_PHONE_URL : SIGNUP_URL);
   const SIGNUP_BIRTHDAY_ISO = "1993-05-15";
 
   const CREATE = {
@@ -1421,6 +1423,8 @@
     "Resend confirmation code",
     "Resend code",
     "Resend email",
+    "Resend SMS",
+    "Send SMS",
     "Resend",
   ];
 
@@ -1740,7 +1744,7 @@
     });
 
     log("retrying signup with " + (signupValue() || "the same address"));
-    location.href = SIGNUP_URL;
+    location.href = signupUrl();
     return "navigating";
   };
 
@@ -1759,13 +1763,23 @@
     return false;
   };
 
+  const clickSignupAction = async (wait = 2500) => {
+    for (const label of [
+      "Next", "Continue", "Sign up", "Send code", "Send confirmation code",
+      "Confirm", "Submit", "Verify",
+    ]) {
+      if (await clickText(label, wait, { exact: true })) return true;
+    }
+    return false;
+  };
+
   const doCreateAccount = async () => {
     if (CREATE.running) return false;
     CREATE.running = true;
     try {
       if (!location.href.includes("/accounts/signup")) {
         await persistCreate({ active: true, running: true });
-        location.href = SIGNUP_URL;
+        location.href = signupUrl();
         return "navigating";
       }
 
@@ -1776,8 +1790,7 @@
       if (emailEl && isVisible(emailEl)) {
         await typeIntoEl(emailEl, signupValue());
         await sleep(300);
-        const clicked = (await clickText("Next", 2500, { exact: true })) ||
-          (await clickText("Sign up", 2500, { exact: true }));
+        const clicked = await clickSignupAction(2500);
         if (!clicked) pressEnter(emailEl);
         await sleep(1500);
       }
@@ -1859,8 +1872,7 @@
             await typeIntoEl(emailInput, signupValue());
             await sleep(300);
           }
-          const clicked = (await clickText("Next", 2500, { exact: true })) ||
-            (await clickText("Sign up", 2500, { exact: true }));
+          const clicked = await clickSignupAction(2500);
           if (!clicked) pressEnter(emailInput);
           await sleep(1500);
           continue;
@@ -2346,7 +2358,7 @@
           !/\/accounts\/signup/.test(location.pathname)) {
         log("page check: Instagram main page — opening signup email");
         UI && UI.status("Opening the signup page…", "warn");
-        location.href = SIGNUP_URL;
+        location.href = signupUrl();
         return;
       }
 

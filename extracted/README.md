@@ -57,14 +57,17 @@ alternate buttons, 2FA fallback and the verification-wall retry).
 1. Open `https://www.instagram.com/` in a tab.
 2. Click the extension icon → **Create** tab.
 3. Set the signup email, or enter a mobile number with the country code and no `+` (example `22898671602`), then tick **Sign up with the mobile number**.
-4. Set the name, optional username/password, retries and wall mode.
-5. Press **Create account now** (or **➕ Create account** in the floating menu).
+4. Choose **Desktop mode** for a wide window and Instagram's desktop web app, or uncheck it for a narrow window.
+5. Set the name, optional username/password, retries and wall mode.
+6. Press **Create account now** (or **➕ Create account** in the floating menu).
 
 The extension opens `instagram.com/accounts/signup/email/` and drives the real
 wizard. **Custom** is the default: type your own address and the floating menu
 asks for the email code once. For mobile signup the floating menu asks for the
-SMS code manually. Automatic services mint an address and fill the email code
-themselves.
+SMS code manually. Mobile signup opens
+`https://www.instagram.com/accounts/signup/phone/` and also tries
+**Confirm**, **Send code**, **Continue**, and **Next** buttons. Automatic
+services mint an address and fill the email code themselves.
 
 ## Floating menu
 

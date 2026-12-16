@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Instagram Account Creator",
-  "version": "1.29",
-  "description": "Create Instagram accounts in the browser: email or mobile signup -> code -> password -> terms -> Accounts Center 2FA -> {username}.json. Mobile uses country code without + and manual SMS OTP.",
+  "version": "1.30",
+  "description": "Create Instagram accounts: email or phone signup, desktop mode, manual email/SMS OTP, Accounts Center 2FA, and {username}.json.",
   "permissions": [
     "storage",
     "cookies",

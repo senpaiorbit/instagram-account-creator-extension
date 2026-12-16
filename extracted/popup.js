@@ -599,6 +599,7 @@ const SU = {
   pass: "ig_signup_pass",
   mobile: "ig_signup_mobile",
   useMobile: "ig_signup_use_mobile",
+  desktop: "ig_desktop_mode",
   auto: "ig_signup_auto",
   retries: "ig_create_retries",
   cooldown: "ig_cooldown_min",
@@ -610,6 +611,7 @@ const saveSignup = async () => {
     [SU.email]: $("suEmail").value.trim(),
     [SU.mobile]: $("suMobile").value.trim(),
     [SU.useMobile]: $("suUseMobile").checked,
+    [SU.desktop]: $("suDesktop").checked,
     [SU.name]: $("suName").value.trim(),
     [SU.user]: $("suUser").value.trim(),
     [SU.pass]: $("suPass").value.trim(),
@@ -620,13 +622,25 @@ const saveSignup = async () => {
   });
 };
 
+const syncSignupMode = () => {
+  const mobile = $("suUseMobile").checked;
+  $("suEmail").disabled = mobile;
+  $("suGenEmail").disabled = mobile;
+  $("suAuto").disabled = mobile;
+  $("suHint").innerHTML = mobile
+    ? "Mobile signup uses <b>instagram.com/accounts/signup/phone/</b>. The SMS code is asked in the floating menu, exactly like the manual email code."
+    : "Runs the real Instagram signup. With an automatic mail service the email code is fetched and filled for you; with <b>custom</b> the floating menu asks you for it.";
+};
+
 const loadSignup = async () => {
   const r = await chrome.storage.local.get([
-    SU.email, SU.mobile, SU.useMobile, SU.name, SU.user, SU.pass, SU.auto, SU.retries, SU.cooldown, SU.wallMode,
+    SU.email, SU.mobile, SU.useMobile, SU.desktop, SU.name, SU.user, SU.pass, SU.auto, SU.retries, SU.cooldown, SU.wallMode,
   ]);
   if (r[SU.email]) $("suEmail").value = r[SU.email];
   if (r[SU.mobile]) $("suMobile").value = r[SU.mobile];
   $("suUseMobile").checked = !!r[SU.useMobile];
+  $("suDesktop").checked = r[SU.desktop] !== false;
+  syncSignupMode();
   if (r[SU.name]) $("suName").value = r[SU.name];
   if (r[SU.user]) $("suUser").value = r[SU.user];
   if (r[SU.pass]) $("suPass").value = r[SU.pass];
@@ -659,7 +673,17 @@ $("suGenEmail").addEventListener("click", async () => {
 
 $("suUseMobile").addEventListener("change", () => {
   if ($("suUseMobile").checked) $("suAuto").checked = false;
+  syncSignupMode();
   saveSignup();
+});
+
+$("suDesktop").addEventListener("change", saveSignup);
+
+$("suMobile").addEventListener("input", () => {
+  const digits = $("suMobile").value.replace(/\D/g, "");
+  if (digits && (digits.length < 8 || digits.length > 15)) {
+    setStatus("Mobile number: include country code, digits only, no +.", "warn");
+  }
 });
 
 $("createBtn").addEventListener("click", async () => {
@@ -683,6 +707,13 @@ $("createBtn").addEventListener("click", async () => {
 
   const tab = await ensureInstagramTab();
   const ready = await waitForTabReady(tab.id);
+  try {
+    await chrome.windows.update(ready.windowId, $("suDesktop").checked
+      ? { width: 1440, height: 950, focused: true }
+      : { width: 480, height: 900, focused: true });
+  } catch (e) {
+    log("Window resize skipped: " + e.message);
+  }
 
   const payload = {
     action: "createAccount",
