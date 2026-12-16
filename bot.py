@@ -505,6 +505,17 @@ async def run_webhook(application: Application) -> None:
                 if browser.page and not browser.page.is_closed()
                 else None
             ),
+            "locator_counts": (
+                {
+                    "inputs": await browser.page.locator("input").count(),
+                    "textareas": await browser.page.locator("textarea").count(),
+                    "full_name": await browser.page.get_by_label("Full name", exact=False).count(),
+                    "forms": await browser.page.locator("form").count(),
+                    "buttons": await browser.page.get_by_role("button").count(),
+                }
+                if browser.page and not browser.page.is_closed()
+                else None
+            ),
             "submit_probe": (
                 await browser.page.evaluate(
                     """() => Array.from(document.querySelectorAll('button,[role="button"],input[type="submit"],div,span,a')).filter((el) => ((el.innerText || el.value || '').trim().toLowerCase() === 'submit')).slice(0, 10).map((el) => {
