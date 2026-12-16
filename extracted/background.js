@@ -976,8 +976,9 @@ const backendFindAccount = async (cfg, sessionId, timeout) => {
 const BACKEND_STATE_KEYS = [
   "ig_backend_session", "ig_backend_cursor", "ig_backend_assist", "ig_backend_account",
   "ig_backend_last", "ig_backend_probe", "ig_backend_restarts",
-  "ig_create_state", "ig_signup_email", "ig_signup_name", "ig_signup_user",
-  "ig_signup_pass", "ig_signup_auto", "ig_username", "ig_password",
+  "ig_create_state", "ig_signup_email", "ig_signup_mobile", "ig_signup_use_mobile",
+  "ig_signup_name", "ig_signup_user", "ig_signup_pass", "ig_signup_auto",
+  "ig_username", "ig_password",
 ];
 
 const backendClearState = async () => {

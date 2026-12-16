@@ -445,6 +445,7 @@
       fullName,
       password: CREATE.password || STATE.password || meta.ig_password || meta.ig_signup_pass || "",
       email: CREATE.email || Mail.email || "",
+      mobile: CREATE.mobile || "",
       userId,
       twoFactorSecret: secret,
       twoFactorDigits: params.digits || 6,
@@ -1257,6 +1258,8 @@
     running: false,
     working: false,
     email: "",
+    mobile: "",
+    useMobile: false,
     fullName: "Alex Morgan",
     username: "",
     password: "",
@@ -1308,6 +1311,9 @@
     const b = ["otter", "tiger", "comet", "river", "pixel", "falcon", "cedar", "ember", "koala", "lynx", "orbit", "panda", "raven", "wolf", "yeti", "heron"];
     return a[randInt(a.length)] + b[randInt(b.length)] + String(100 + randInt(900));
   };
+
+  const signupValue = () => (CREATE.useMobile ? CREATE.mobile : CREATE.email);
+  const signupKind = () => (CREATE.useMobile ? "mobile" : "email");
 
   const typeIntoEl = async (el, value) => {
     if (!el) return false;
@@ -1387,7 +1393,7 @@
   };
 
   /** Manual code box: used when the mail service is "custom". */
-  const waitForManualCode = (email) =>
+  const waitForManualCode = (email, kind = "email") =>
     new Promise((resolve) => {
       let done = false;
       const finish = (v) => {
@@ -1398,8 +1404,8 @@
         resolve((v || "").replace(/\D/g, "").slice(0, 8));
       };
       codeWaiter = finish;
-      if (UI && UI.showCode) UI.showCode(email);
-      log("waiting for the email code (type it in the menu)");
+      if (UI && UI.showCode) UI.showCode(email, kind);
+      log("waiting for the " + kind + " code (type it in the menu)");
       setTimeout(() => finish(""), 300000);
     });
 
@@ -1499,6 +1505,12 @@
    * user when the service is "custom" (auto-fill is off there on purpose).
    */
   const waitForSignupCode = async (email, auto) => {
+    if (CREATE.useMobile) {
+      log("requesting a mobile code");
+      await resendCode();
+      return await waitForManualCode(CREATE.mobile, "mobile");
+    }
+
     if (BACKEND.active) {
       UI && UI.codeStatus && UI.codeStatus("Asking the Telegram bot for the email code…");
       CREATE.otpSince = Date.now();
@@ -1540,9 +1552,9 @@
     } else {
       log("requesting a confirmation code resend");
       await resendCode();
-      return await waitForManualCode(email);
+      return await waitForManualCode(email, "email");
     }
-    return await waitForManualCode(email);
+    return await waitForManualCode(email, "email");
   };
 
   /** How many signups to try before giving up (Settings → 5 by default). */
@@ -1688,11 +1700,13 @@
     await wipeAccountData({ keepCookies });
 
     let fresh = "";
-    try {
-      await Mail.init();
-      if (Mail.auto) fresh = await Mail.newBox();
-    } catch (e) {
-      log("new address failed: " + e.message);
+    if (!CREATE.useMobile) {
+      try {
+        await Mail.init();
+        if (Mail.auto) fresh = await Mail.newBox();
+      } catch (e) {
+        log("new address failed: " + e.message);
+      }
     }
     if (fresh) {
       CREATE.email = fresh;
@@ -1709,6 +1723,8 @@
       running: true,
       attempts: CREATE.attempts,
       email: CREATE.email,
+      mobile: CREATE.mobile,
+      useMobile: CREATE.useMobile,
       username: CREATE.username,
       password: CREATE.password,
       fullName: CREATE.fullName,
@@ -1717,7 +1733,7 @@
       postSignup: false,
     });
 
-    log("retrying signup with " + (CREATE.email || "the same address"));
+    log("retrying signup with " + (signupValue() || "the same address"));
     location.href = SIGNUP_URL;
     return "navigating";
   };
@@ -1748,11 +1764,11 @@
       }
 
       await sleep(1200);
-      log("create account: " + CREATE.email + (CREATE.autoEmail ? " (auto email)" : ""));
+      log("create account: " + signupValue() + (CREATE.useMobile ? " (mobile)" : CREATE.autoEmail ? " (auto email)" : ""));
 
       const emailEl = findEmailInput();
       if (emailEl && isVisible(emailEl)) {
-        await typeIntoEl(emailEl, CREATE.email);
+        await typeIntoEl(emailEl, signupValue());
         await sleep(300);
         const clicked = (await clickText("Next", 2500, { exact: true })) ||
           (await clickText("Sign up", 2500, { exact: true }));
@@ -1832,9 +1848,9 @@
         // The signup email page can render after the initial 1.2s check.
         const emailInput = findEmailInput();
         if (emailInput && isVisible(emailInput)) {
-          if ((emailInput.value || "").trim() !== CREATE.email) {
-            log("filling signup email");
-            await typeIntoEl(emailInput, CREATE.email);
+          if ((emailInput.value || "").trim() !== signupValue()) {
+            log("filling signup " + signupKind());
+            await typeIntoEl(emailInput, signupValue());
             await sleep(300);
           }
           const clicked = (await clickText("Next", 2500, { exact: true })) ||
@@ -1869,7 +1885,7 @@
           }
           const code = CREATE.code && CREATE.code.length >= 4
             ? CREATE.code
-            : await waitForSignupCode(CREATE.email, CREATE.autoEmail);
+            : await waitForSignupCode(signupValue(), CREATE.autoEmail);
           if (!code) { log("no confirmation code supplied"); return false; }
           CREATE.code = "";
           CREATE.codeTried = true;
@@ -2141,6 +2157,8 @@
     }
     Object.assign(CREATE, {
       email: st.email || "",
+      mobile: st.mobile || "",
+      useMobile: !!st.useMobile,
       fullName: st.fullName || "Alex Morgan",
       username: st.username || "",
       password: st.password || "",
@@ -2154,7 +2172,7 @@
     if (onAccountsCenter()) return;
 
     if (st.active && location.href.includes("/accounts/signup")) {
-      log("resuming account creation for " + CREATE.email);
+      log("resuming account creation for " + signupValue());
       if (st.paused) await persistCreate({ paused: false, running: true });
       await sleep(800);
       runCreateAccount();
@@ -2771,8 +2789,9 @@
     const codebox = byId("codebox");
     const codeinput = byId("codeinput");
 
-    const showCode = (email) => {
-      byId("codelabel").textContent = "Enter the code sent to " + (email || "your email");
+    const showCode = (email, kind = "email") => {
+      const label = kind === "mobile" ? "mobile number" : "email";
+      byId("codelabel").textContent = "Enter the code sent to " + (email || "your " + label);
       codebox.hidden = false;
       setOpen(true);
       setTimeout(() => { try { codeinput.focus(); } catch (e) {} }, 200);
@@ -2977,20 +2996,22 @@
     on("btn-create", async () => {
       BACKEND.active = false;
       try { await chrome.storage.local.set({ ig_backend_assist: false }); } catch (e) {}
-      const r = await chrome.storage.local.get(["ig_signup_email", "ig_signup_name", "ig_signup_user", "ig_signup_pass", "ig_signup_auto"]);
+      const r = await chrome.storage.local.get(["ig_signup_email", "ig_signup_mobile", "ig_signup_use_mobile", "ig_signup_name", "ig_signup_user", "ig_signup_pass", "ig_signup_auto"]);
       await Mail.init();
       await TwoFA.init();
       CREATE.email = (r.ig_signup_email || "").trim();
+      CREATE.mobile = String(r.ig_signup_mobile || "").replace(/\D/g, "");
+      CREATE.useMobile = !!r.ig_signup_use_mobile && !!CREATE.mobile;
       CREATE.fullName = (r.ig_signup_name || "Alex Morgan").trim();
       CREATE.username = (r.ig_signup_user || "").trim();
       CREATE.password = (r.ig_signup_pass || "").trim() || randomPassword();
       CREATE.codeTried = false;
-      CREATE.autoEmail = Mail.auto && (!!r.ig_signup_auto || !CREATE.email);
+      CREATE.autoEmail = !CREATE.useMobile && Mail.auto && (!!r.ig_signup_auto || !CREATE.email);
       CREATE.attempts = 0;
       CREATE.agreed = false;
       CREATE.postSignup = false;
 
-      if (Mail.auto && CREATE.autoEmail) {
+      if (!CREATE.useMobile && Mail.auto && CREATE.autoEmail) {
         toast("Getting a fresh address from " + Mail.label + "…", "warn");
         const fresh = await Mail.newBox();
         if (fresh) {
@@ -3000,7 +3021,7 @@
         renderMail();
       }
 
-      if (!CREATE.email) {
+      if (!CREATE.email && !CREATE.useMobile) {
         toast("Set a signup email in Settings, or pick a mail service.", "err");
         return;
       }
@@ -3009,12 +3030,14 @@
         active: true,
         running: true,
         email: CREATE.email,
+        mobile: CREATE.mobile,
+        useMobile: CREATE.useMobile,
         fullName: CREATE.fullName,
         username: CREATE.username,
         password: CREATE.password,
         autoEmail: CREATE.autoEmail,
       });
-      toast("Creating " + CREATE.email + "…", "ok");
+      toast("Creating " + signupValue() + "…", "ok");
       runCreateAccount();
     });
 
@@ -3216,6 +3239,7 @@
         "\n2FA: " + (TWOFA_SETUP.running ? "running" : "idle") +
         "\nVerification wall: " + (detectHumanCheck() ? "YES" : "no") +
         "\nEmail: " + (CREATE.email || Mail.email || "not set") +
+        "\nMobile: " + (CREATE.mobile || "not set") +
         "\nUsername: " + (CREATE.username || STATE.username || "auto"),
         "ok"
       );
@@ -3290,6 +3314,8 @@
         BACKEND.confirmed = false;
         STATE.stop = false;
         CREATE.email = String(account.email || "").trim();
+        CREATE.mobile = "";
+        CREATE.useMobile = false;
         CREATE.fullName = String(account.fullName || "Alex Morgan").trim();
         CREATE.username = String(account.username || "").trim();
         CREATE.password = String(account.password || "").trim() || randomPassword();
@@ -3350,10 +3376,12 @@
         BACKEND.active = false;
         try { await chrome.storage.local.set({ ig_backend_assist: false }); } catch (e) {}
         CREATE.email = (msg.email || "").trim();
+        CREATE.mobile = String(msg.mobile || "").replace(/\D/g, "");
+        CREATE.useMobile = !!msg.useMobile && !!CREATE.mobile;
         CREATE.fullName = (msg.fullName || "Alex Morgan").trim();
         CREATE.username = (msg.username || "").trim();
         CREATE.password = (msg.password || "").trim() || randomPassword();
-        CREATE.autoEmail = !!msg.autoEmail;
+        CREATE.autoEmail = !CREATE.useMobile && !!msg.autoEmail;
         CREATE.code = (msg.code || "").trim();
         CREATE.codeTried = false;
         CREATE.agreed = false;
@@ -3361,17 +3389,19 @@
 
         await Mail.init();
         await TwoFA.init();
-        if (Mail.auto && CREATE.autoEmail) {
+        if (!CREATE.useMobile && Mail.auto && CREATE.autoEmail) {
           const fresh = await Mail.newBox();
           if (fresh) CREATE.email = fresh;
         }
-        if (!CREATE.email) {
-          sendResponse({ ok: false, error: "no signup email" });
+        if (!CREATE.email && !CREATE.useMobile) {
+          sendResponse({ ok: false, error: "no signup email or mobile" });
           return;
         }
 
         await chrome.storage.local.set({
           ig_signup_email: CREATE.email,
+          ig_signup_mobile: CREATE.mobile,
+          ig_signup_use_mobile: CREATE.useMobile,
           ig_signup_name: CREATE.fullName,
           ig_signup_user: CREATE.username,
           ig_signup_pass: CREATE.password,
@@ -3381,6 +3411,8 @@
           active: true,
           running: true,
           email: CREATE.email,
+          mobile: CREATE.mobile,
+          useMobile: CREATE.useMobile,
           fullName: CREATE.fullName,
           username: CREATE.username,
           password: CREATE.password,
@@ -3389,7 +3421,7 @@
           agreed: false,
           postSignup: false,
         });
-        sendResponse({ ok: true, email: CREATE.email, username: CREATE.username });
+        sendResponse({ ok: true, email: CREATE.email, mobile: CREATE.mobile, username: CREATE.username });
         runCreateAccount();
       })();
       return true;

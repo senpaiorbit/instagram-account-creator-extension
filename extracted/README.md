@@ -1,7 +1,7 @@
 # Instagram Account Creator — Browser Extension
 
 Creates Instagram accounts in the browser and finishes Accounts Center 2FA:
-signup → email code → password → birthday → name → username → terms → 2FA off/on → `{username}.json`.
+signup → email code or mobile code → password → birthday → name → username → terms → 2FA off/on → `{username}.json`.
 
 A floating draggable menu works on Instagram desktop and mobile web. A 5-second
 page checker resumes after reloads and runs fallback actions when a page stops
@@ -56,13 +56,15 @@ alternate buttons, 2FA fallback and the verification-wall retry).
 
 1. Open `https://www.instagram.com/` in a tab.
 2. Click the extension icon → **Create** tab.
-3. Set the signup email, name, optional username/password, retries and wall mode.
-4. Press **Create account now** (or **➕ Create account** in the floating menu).
+3. Set the signup email, or enter a mobile number with the country code and no `+` (example `22898671602`), then tick **Sign up with the mobile number**.
+4. Set the name, optional username/password, retries and wall mode.
+5. Press **Create account now** (or **➕ Create account** in the floating menu).
 
 The extension opens `instagram.com/accounts/signup/email/` and drives the real
 wizard. **Custom** is the default: type your own address and the floating menu
-asks for the email code once. Automatic services mint an address and fill the
-code themselves.
+asks for the email code once. For mobile signup the floating menu asks for the
+SMS code manually. Automatic services mint an address and fill the email code
+themselves.
 
 ## Floating menu
 

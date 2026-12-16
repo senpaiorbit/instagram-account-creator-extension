@@ -597,6 +597,8 @@ const SU = {
   name: "ig_signup_name",
   user: "ig_signup_user",
   pass: "ig_signup_pass",
+  mobile: "ig_signup_mobile",
+  useMobile: "ig_signup_use_mobile",
   auto: "ig_signup_auto",
   retries: "ig_create_retries",
   cooldown: "ig_cooldown_min",
@@ -606,6 +608,8 @@ const SU = {
 const saveSignup = async () => {
   await chrome.storage.local.set({
     [SU.email]: $("suEmail").value.trim(),
+    [SU.mobile]: $("suMobile").value.trim(),
+    [SU.useMobile]: $("suUseMobile").checked,
     [SU.name]: $("suName").value.trim(),
     [SU.user]: $("suUser").value.trim(),
     [SU.pass]: $("suPass").value.trim(),
@@ -618,9 +622,11 @@ const saveSignup = async () => {
 
 const loadSignup = async () => {
   const r = await chrome.storage.local.get([
-    SU.email, SU.name, SU.user, SU.pass, SU.auto, SU.retries, SU.cooldown, SU.wallMode,
+    SU.email, SU.mobile, SU.useMobile, SU.name, SU.user, SU.pass, SU.auto, SU.retries, SU.cooldown, SU.wallMode,
   ]);
   if (r[SU.email]) $("suEmail").value = r[SU.email];
+  if (r[SU.mobile]) $("suMobile").value = r[SU.mobile];
+  $("suUseMobile").checked = !!r[SU.useMobile];
   if (r[SU.name]) $("suName").value = r[SU.name];
   if (r[SU.user]) $("suUser").value = r[SU.user];
   if (r[SU.pass]) $("suPass").value = r[SU.pass];
@@ -651,10 +657,22 @@ $("suGenEmail").addEventListener("click", async () => {
   }
 });
 
+$("suUseMobile").addEventListener("change", () => {
+  if ($("suUseMobile").checked) $("suAuto").checked = false;
+  saveSignup();
+});
+
 $("createBtn").addEventListener("click", async () => {
   const email = $("suEmail").value.trim();
-  const autoEmail = providerInfo(mailState.provider).auto;
-  if (!email && !autoEmail) {
+  const mobile = $("suMobile").value.replace(/\D/g, "");
+  const useMobile = $("suUseMobile").checked && !!mobile;
+  const autoEmail = !useMobile && providerInfo(mailState.provider).auto;
+
+  if (useMobile && (mobile.length < 8 || mobile.length > 15)) {
+    setStatus("Mobile number must include the country code, digits only, without +.", "err");
+    return;
+  }
+  if (!useMobile && !email && !autoEmail) {
     setStatus("Enter a signup email or enable the mail service.", "err");
     return;
   }
@@ -669,6 +687,8 @@ $("createBtn").addEventListener("click", async () => {
   const payload = {
     action: "createAccount",
     email,
+    mobile,
+    useMobile,
     fullName: $("suName").value.trim() || "Alex Morgan",
     username: $("suUser").value.trim(),
     password: $("suPass").value.trim(),
@@ -685,8 +705,9 @@ $("createBtn").addEventListener("click", async () => {
   }
 
   if (resp && resp.ok) {
-    setStatus("Creating account" + (resp.email ? " with " + resp.email : "") + "…", "ok");
-    log("Create account started" + (resp.email ? " (" + resp.email + ")" : ""));
+    const target = resp.mobile || resp.email || mobile || email;
+    setStatus("Creating account" + (target ? " with " + target : "") + "…", "ok");
+    log("Create account started" + (target ? " (" + target + ")" : ""));
   } else {
     setStatus("Could not start: " + ((resp && resp.error) || "unknown error"), "err");
     log("Create failed: " + ((resp && resp.error) || "unknown"));
