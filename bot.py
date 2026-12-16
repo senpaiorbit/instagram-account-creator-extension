@@ -204,6 +204,7 @@ active_flow: InstagramSignup | None = None
 job_task: asyncio.Task | None = None
 loop_stop: asyncio.Event | None = None
 keepalive_task: asyncio.Task | None = None
+last_job: dict = {"status": "idle", "error": None, "account": None}
 
 
 def is_connection_error(exc: Exception) -> bool:
@@ -316,8 +317,9 @@ async def stop_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 async def create_one(chat_id: int, context: ContextTypes.DEFAULT_TYPE, notify) -> object:
-    global active_flow
+    global active_flow, last_job
     last_error: Exception | None = None
+    last_job = {"status": "running", "error": None, "account": None, "started": time.time()}
     for connection_attempt in range(3):
         try:
             page = await browser.new_session()
@@ -330,6 +332,13 @@ async def create_one(chat_id: int, context: ContextTypes.DEFAULT_TYPE, notify) -
             active_flow = flow
             await notify("Starting signup. This can take several minutes.")
             account = await flow.run()
+            last_job = {
+                "status": "done",
+                "error": None,
+                "account": account.username,
+                "twofa": bool(account.twofa_secret),
+                "finished": time.time(),
+            }
             payload = json.dumps(account.as_json(), indent=2).encode()
             await context.bot.send_document(
                 chat_id=chat_id,
@@ -341,6 +350,7 @@ async def create_one(chat_id: int, context: ContextTypes.DEFAULT_TYPE, notify) -
             raise
         except Exception as exc:
             last_error = exc
+            last_job = {"status": "failed", "error": str(exc), "account": None, "finished": time.time()}
             if is_connection_error(exc) and connection_attempt < 2:
                 await notify(f"Browser connection lost; reconnecting ({connection_attempt + 1}/3)…")
                 try:
@@ -461,6 +471,10 @@ async def run_webhook(application: Application) -> None:
             "browser_connected": bool(browser.browser and browser.browser.is_connected()),
             "page_url": browser.page.url if browser.page and not browser.page.is_closed() else None,
             "job_running": bool(job_task and not job_task.done()),
+            "last_job": last_job,
+            "loop_running": bool(loop_stop and not loop_stop.is_set()),
+            "render_service_id": os.environ.get("RENDER_SERVICE_ID"),
+            "render_external_url": os.environ.get("RENDER_EXTERNAL_URL"),
         }
         try:
             result["meminfo"] = {
