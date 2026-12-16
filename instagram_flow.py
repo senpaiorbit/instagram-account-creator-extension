@@ -365,15 +365,26 @@ class InstagramSignup:
 
         username = await self.input_info("username")
         if username.get("found"):
-            await self.set_input("username", self.account.username)
-            await asyncio.sleep(0.8)
-            if re.search(r"isn.?t available|not available|already (been )?taken|try another|unavailable", await self.body_text(), re.I):
-                self.account.username = random_username()
+            for _ in range(3):
                 await self.set_input("username", self.account.username)
-                await asyncio.sleep(0.8)
-            await self.click("Next", "Continue", exact=True)
-            await asyncio.sleep(1.8)
-            return None
+                await asyncio.sleep(0.4)
+                current = await self.input_info("username")
+                if not current.get("value"):
+                    try:
+                        await self.page.fill('input[name="username"]', self.account.username)
+                    except Exception:
+                        await self.page.click('input[name="username"]')
+                        await self.page.keyboard.type(self.account.username)
+                    await asyncio.sleep(0.4)
+                await self.click("Submit", "Next", "Continue", exact=True)
+                await asyncio.sleep(2)
+                text = await self.body_text()
+                if re.search(r"input username is invalid|isn.?t available|not available|already (been )?taken|try another|unavailable", text, re.I):
+                    self.account.username = random_username()
+                    await self.log(f"username rejected; retrying as {self.account.username}")
+                    continue
+                return None
+            raise RetryFlow("username rejected")
 
         if "agree to instagram" in text or "terms and policies" in text:
             await self.click("I agree", "Create account", "Sign up", "Continue", exact=True)
