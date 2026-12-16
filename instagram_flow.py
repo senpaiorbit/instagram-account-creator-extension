@@ -294,6 +294,16 @@ class InstagramSignup:
         await self.set_input("email", self.account.email)
         await self.set_input("password", self.account.password)
         await self.set_birthday()
+        if (await self.input_info("name")).get("found"):
+            await self.set_input("name", self.account.full_name)
+        if (await self.input_info("username")).get("found"):
+            await self.set_input("username", self.account.username)
+            current = await self.input_info("username")
+            if not current.get("value"):
+                try:
+                    await self.page.fill('input[name="username"]', self.account.username)
+                except Exception:
+                    pass
         self.initial_submitted = True
         clicked = await self.click("Submit", "Sign up", "Next", "Continue", exact=True)
         if not clicked:
@@ -313,6 +323,8 @@ class InstagramSignup:
             raise RetryFlow("challenge page")
 
         if re.search(r"enter a correct email|invalid email|email is not valid|something went wrong|please try again", text, re.I):
+            if re.search(r"input username is invalid", text, re.I):
+                self.account.username = random_username()
             if not self.error_since:
                 self.error_since = time.monotonic()
             elif time.monotonic() - self.error_since >= 10:
