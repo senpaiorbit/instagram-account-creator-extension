@@ -7,6 +7,7 @@ import json
 import random
 import re
 import string
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -104,6 +105,7 @@ class InstagramSignup:
         self.stop = asyncio.Event()
         self.code_tried = False
         self.initial_submitted = False
+        self.error_since = 0.0
         self.attempt = 0
 
     async def log(self, message: str) -> None:
@@ -121,6 +123,22 @@ class InstagramSignup:
         return re.sub(r"\s+", " ", value or "").strip().lower()
 
     async def click(self, *labels: str, exact: bool = True) -> bool:
+        for label in labels:
+            for role in ("button", "link", "option", "menuitem"):
+                try:
+                    locator = self.page.get_by_role(role, name=label, exact=exact)
+                    if await locator.count():
+                        await locator.first.click(timeout=2500)
+                        return True
+                except Exception:
+                    pass
+            try:
+                locator = self.page.get_by_text(label, exact=exact)
+                if await locator.count():
+                    await locator.first.click(timeout=2500)
+                    return True
+            except Exception:
+                pass
         return bool(
             await self.page.evaluate(
                 """({labels, exact}) => {
@@ -181,7 +199,7 @@ class InstagramSignup:
                 } else if (kind === 'birthday') {
                     el = byAttr('input[type="date"]')
                         || inputs.find((x) => /birthday|date of birth/i.test([x.getAttribute('aria-label'), x.placeholder].join(' ')))
-                        || (inputs.length >= 3 ? inputs[2] : null);
+                        || ((document.body.innerText || '').toLowerCase().includes('birthday') && inputs.length >= 3 ? inputs[2] : null);
                 } else if (kind === 'device') {
                     el = inputs.find((x) => /device|name/i.test([x.getAttribute('aria-label'), x.placeholder].join(' ')));
                 }
@@ -220,7 +238,7 @@ class InstagramSignup:
                     } else if (kind === 'birthday') {
                         el = byAttr('input[type="date"]')
                             || inputs.find((x) => /birthday|date of birth/i.test([x.getAttribute('aria-label'), x.placeholder].join(' ')))
-                            || (inputs.length >= 3 ? inputs[2] : null);
+                            || ((document.body.innerText || '').toLowerCase().includes('birthday') && inputs.length >= 3 ? inputs[2] : null);
                     } else if (kind === 'device') {
                         el = inputs.find((x) => /device|name/i.test([x.getAttribute('aria-label'), x.placeholder].join(' ')));
                     }
@@ -290,6 +308,15 @@ class InstagramSignup:
             raise RetryFlow("human verification wall")
         if "/challenge" in self.page.url or "/suspended" in self.page.url:
             raise RetryFlow("challenge page")
+
+        if re.search(r"enter a correct email|invalid email|email is not valid|something went wrong|please try again", text, re.I):
+            if not self.error_since:
+                self.error_since = time.monotonic()
+            elif time.monotonic() - self.error_since >= 10:
+                raise RetryFlow("page error persisted")
+            self.initial_submitted = False
+        else:
+            self.error_since = 0.0
 
         if await self.initial_form():
             return None
@@ -421,12 +448,14 @@ class InstagramSignup:
     async def setup_2fa(self) -> str:
         await self.page.goto(TWOFA_URL, wait_until="domcontentloaded", timeout=60000)
         await asyncio.sleep(4)
+        await self.handle_reauth()
         text = await self.body_text()
         if "two-factor authentication is on" in text or "two-factor authentication is enabled" in text:
             await self.log("2FA is on — turning it off before setup")
             await self.turn_off_2fa()
             await asyncio.sleep(2)
         for _ in range(3):
+            await self.handle_reauth()
             if await self.click("Add", "Set up two-factor authentication", "Set up", "Get started", "Manage authentication", exact=False):
                 await asyncio.sleep(1.5)
             if await self.click("Authentication app", "Authenticator app", exact=False):
@@ -451,6 +480,19 @@ class InstagramSignup:
             await self.click("Can't scan", "Can’t scan", "Enter key manually", "Set up manually", "Next", exact=False)
             await asyncio.sleep(1.5)
         return self.account.twofa_secret
+
+    async def handle_reauth(self) -> bool:
+        text = await self.body_text()
+        if not re.search(r"two step verification|enter the code we sent|check your email", text, re.I):
+            return False
+        code = await self.wait_for_code()
+        if not code:
+            return False
+        if not await self.set_input("code", code):
+            return False
+        await self.click("Continue", "Next", "Confirm", exact=True)
+        await asyncio.sleep(2)
+        return True
 
     async def turn_off_2fa(self) -> None:
         for _ in range(3):
