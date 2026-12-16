@@ -36,6 +36,7 @@ START_URL = "https://www.instagram.com/accounts/signup/email/"
 WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "").strip()
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "instagram-bot-webhook").strip()
 LIVE_SECRET = os.environ.get("LIVE_SECRET", WEBHOOK_SECRET).strip()
+BROWSER_MODE = os.environ.get("BROWSER_MODE", "lightpanda").strip().lower()
 
 
 def live_url() -> str:
@@ -145,6 +146,60 @@ class Browser:
             pass
         self.pw = self.browser = self.context = self.page = None
 
+    async def _apply_stealth(self, page) -> None:
+        try:
+            from playwright_stealth import Stealth
+
+            await Stealth().apply_stealth_async(page)
+        except Exception:
+            try:
+                from playwright_stealth import stealth_async
+
+                await stealth_async(page)
+            except Exception:
+                pass
+        try:
+            await page.add_init_script(
+                """
+                Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+                Object.defineProperty(navigator, 'languages', {get: () => ['en-US', 'en']});
+                Object.defineProperty(navigator, 'plugins', {get: () => [1, 2, 3, 4, 5]});
+                window.chrome = window.chrome || {runtime: {}};
+                """
+            )
+        except Exception:
+            pass
+
+    async def _launch_chromium(self):
+        self.pw = await async_playwright().start()
+        self.browser = await self.pw.chromium.launch(
+            headless=True,
+            args=[
+                "--no-sandbox",
+                "--disable-setuid-sandbox",
+                "--disable-dev-shm-usage",
+                "--disable-blink-features=AutomationControlled",
+                "--disable-background-timer-throttling",
+                "--disable-renderer-backgrounding",
+                "--disable-backgrounding-occluded-windows",
+                "--no-first-run",
+            ],
+            ignore_default_args=["--enable-automation"],
+        )
+        self.context = await self.browser.new_context(
+            viewport={"width": 1280, "height": 720},
+            locale="en-US",
+            timezone_id="America/New_York",
+            user_agent=(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
+            extra_http_headers={"Accept-Language": "en-US,en;q=0.9"},
+        )
+        self.page = await self.context.new_page()
+        await self._apply_stealth(self.page)
+        return self.page
+
     async def ensure(self):
         async with self.lock:
             try:
@@ -157,6 +212,8 @@ class Browser:
             last_error: Exception | None = None
             for _ in range(3):
                 try:
+                    if BROWSER_MODE in ("chromium", "chrome"):
+                        return await self._launch_chromium()
                     ensure_lightpanda()
                     self.pw = await async_playwright().start()
                     self.browser = await self.pw.chromium.connect_over_cdp(CDP_URL)
@@ -166,20 +223,22 @@ class Browser:
                 except Exception as exc:
                     last_error = exc
                     await self._reset_locked()
-                    try:
-                        start_lightpanda(force=True)
-                    except Exception:
-                        pass
+                    if BROWSER_MODE not in ("chromium", "chrome"):
+                        try:
+                            start_lightpanda(force=True)
+                        except Exception:
+                            pass
                     await asyncio.sleep(1)
             raise RuntimeError(f"browser reconnect failed: {last_error}")
 
     async def recover(self):
         async with self.lock:
             await self._reset_locked()
-            try:
-                start_lightpanda(force=True)
-            except Exception:
-                pass
+            if BROWSER_MODE not in ("chromium", "chrome"):
+                try:
+                    start_lightpanda(force=True)
+                except Exception:
+                    pass
         return await self.ensure()
 
     async def new_session(self):
@@ -963,11 +1022,19 @@ async def run_webhook(application: Application) -> None:
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", int(os.environ.get("PORT", "10000")))
     await site.start()
-    await application.bot.set_webhook(
-        url=WEBHOOK_URL,
-        secret_token=WEBHOOK_SECRET,
-        allowed_updates=Update.ALL_TYPES,
-    )
+    for attempt in range(20):
+        try:
+            await application.bot.set_webhook(
+                url=WEBHOOK_URL,
+                secret_token=WEBHOOK_SECRET,
+                allowed_updates=Update.ALL_TYPES,
+            )
+            break
+        except Exception as exc:
+            print(f"set_webhook attempt {attempt + 1}/20 failed: {exc}", flush=True)
+            await asyncio.sleep(3)
+    else:
+        print("set_webhook failed; bot is still running without a webhook", flush=True)
     print(f"webhook listening on {WEBHOOK_URL}", flush=True)
     await asyncio.Event().wait()
 
@@ -975,7 +1042,8 @@ async def run_webhook(application: Application) -> None:
 def main() -> None:
     if not TOKEN:
         raise SystemExit("TELEGRAM_BOT_TOKEN is required")
-    start_lightpanda()
+    if BROWSER_MODE not in ("chromium", "chrome"):
+        start_lightpanda()
     ACCOUNT_DIR.mkdir(parents=True, exist_ok=True)
     application = Application.builder().token(TOKEN).build()
     application.add_handler(CommandHandler("start", start))
