@@ -162,6 +162,18 @@ class Browser:
                 pass
         return await self.ensure()
 
+    async def new_session(self):
+        async with self.lock:
+            try:
+                if self.browser and self.browser.is_connected() and self.context:
+                    await self.context.close()
+                    self.context = await self.browser.new_context()
+                    self.page = await self.context.new_page()
+                    return self.page
+            except Exception:
+                pass
+        return await self.ensure()
+
     async def open(self, url: str = START_URL):
         page = await self.ensure()
         await page.goto(url, wait_until="domcontentloaded", timeout=60000)
@@ -288,13 +300,16 @@ async def screenshot_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 async def stop_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await guard(update):
         return
-    global active_flow, job_task, loop_stop
+    global active_flow, job_task, loop_stop, keepalive_task
     if active_flow:
         active_flow.stop.set()
     if loop_stop:
         loop_stop.set()
     if job_task and not job_task.done():
         job_task.cancel()
+    if keepalive_task and not keepalive_task.done():
+        keepalive_task.cancel()
+        keepalive_task = None
     await browser.close()
     await update.message.reply_text("Stopped and closed the browser.")
 
@@ -304,7 +319,7 @@ async def create_one(chat_id: int, context: ContextTypes.DEFAULT_TYPE, notify) -
     last_error: Exception | None = None
     for connection_attempt in range(3):
         try:
-            page = await browser.ensure()
+            page = await browser.new_session()
             flow = InstagramSignup(
                 page,
                 notify=notify,
