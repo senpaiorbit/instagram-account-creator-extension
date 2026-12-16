@@ -1,0 +1,318 @@
+# Instagram Account Creator — Browser Extension
+
+Creates Instagram accounts in the browser and finishes Accounts Center 2FA:
+signup → email code → password → birthday → name → username → terms → 2FA off/on → `{username}.json`.
+
+A floating draggable menu works on Instagram desktop and mobile web. A 5-second
+page checker resumes after reloads and runs fallback actions when a page stops
+changing. After a successful account the optional **Loop** toggle starts another
+account with fresh bot details; before restarting it clears Instagram cookies and
+site storage (except a rejected-code retry, which keeps cookies), keeps the
+render cache, and opens the signup email page directly.
+It does not log in or out of an existing account.
+
+## Telegram preset (one click)
+
+**Run preset** asks the bridge bot for a task, reads the reply
+`First name / Login / Password / Email`, fills those into the signup, clicks
+**Get code** when the email-code box appears, sends the Instagram 2FA key to the
+bot for the one-time code, then finds the bot's actual **✅ Account registered**
+button (including the emoji), clicks it, and waits for the bot's
+**report has been received** reply. After the JSON is saved, **Loop** starts the
+next account with another account info block.
+
+**Open 2FA** opens
+`https://accountscenter.instagram.com/?theme=dark&entry_point=app_settings`.
+
+Before each bot action the extension sends `/balance` to verify the bot is
+reachable and shows the reply in the menu. The final **✅ Account registered**
+click skips that probe because the bot is waiting for the button and a probe can
+cancel the pending registration. If the bridge answers
+“Another session is awaiting a Telegram reply”, it sends `/cancel`, stops the
+stale session and retries. **Cancel** sends `/cancel`; **Force stop** sends the
+bot **❌ Cancel** instead of `/force`, stops the session, clears Instagram and
+Accounts Center cookies/site storage, and clears all local task state. Render
+cache is kept. Every restart also opens
+**https://www.instagram.com/accounts/signup/email/** instead of reusing the old
+signup tab or stopping on the Instagram main page. If the bot cannot find the
+signup OTP within **90 seconds**, the extension sends **❌ Cancel** to return the
+bot to its menu and restarts the account. Unknown bridge errors are retried up
+to three times with a fresh session, fresh cookies/site storage and new account
+details from the bot. Known problems keep their normal fallbacks (code resend,
+alternate buttons, 2FA fallback and the verification-wall retry).
+
+## Install
+
+**Chrome / Edge / Brave**
+1. Open `chrome://extensions/`
+2. Turn on **Developer mode**
+3. **Load unpacked** → select this folder
+
+**Firefox**
+1. Open `about:debugging#/runtime/this-firefox`
+2. **Load Temporary Add-on** → pick `manifest.json`
+
+## Quick start
+
+1. Open `https://www.instagram.com/` in a tab.
+2. Click the extension icon → **Create** tab.
+3. Set the signup email, name, optional username/password, retries and wall mode.
+4. Press **Create account now** (or **➕ Create account** in the floating menu).
+
+The extension opens `instagram.com/accounts/signup/email/` and drives the real
+wizard. **Custom** is the default: type your own address and the floating menu
+asks for the email code once. Automatic services mint an address and fill the
+code themselves.
+
+## Floating menu
+
+The menu lives in a **Shadow DOM**, so Instagram CSS and click handlers cannot
+break it. It opens with one tap and stays open while its buttons are used.
+
+| Item | Action |
+|------|--------|
+| **➕ Create account** | Run the real Instagram signup |
+| **⏹ Stop create** | Stop the current signup or cooldown |
+| **Mail service** | Pick the verification inbox (automatic or custom) |
+| **2FA** | Live code, **Auto setup**, **Capture**, **Save JSON**, **Copy code**, **Copy key** |
+| **📊 Status** | Create/2FA state, verification wall, email and username |
+| **⚙ Settings** | Open the popup |
+| **✕ Close menu** | Hide the panel |
+
+The ⚙ button is draggable with mouse, touch or pen; dragging never opens or
+closes the menu.
+
+## Create account
+
+Popup → **Create** tab:
+
+- **Email** — from the selected mail service, or your own with **Custom**.
+- **Full name**, optional **Username** / **Password**. A typed username always
+  wins over Instagram's suggestion. If it is taken, the extension retries once
+  with two random digits.
+- **Retries on a verification wall** — 5 by default, 1–20 allowed.
+- **Cooldown between signups** — 0–240 minutes; `0` means no wait.
+- **When Instagram asks for verification** — clear data and retry with a new mail,
+  or pause and let you solve it in the page.
+
+Wizard steps handled: email, email code, password, birthday, full name, username,
+terms, and the post-signup onboarding sheet.
+
+- The email field is checked before and inside the wizard loop, so a delayed
+  render does not leave the flow on the email page.
+- On the signup email step the extension clicks **Get a new code** / **Resend**
+  once, waiting for Instagram's “We can send a new code in 0:06” timer first.
+- If Instagram rejects the confirmation code (“The confirmation code you entered
+  is invalid or has expired. Please make sure you entered your confirmation code
+  correctly.”), the extension clears the attempt and restarts the signup from
+  the first page while keeping the browser cookies. The 5-second page checker
+  also catches the message if it appears after the wizard’s normal wait. Every
+  other restart clears the cookies first.
+- “Confirm (that) you're human to use your profile” is treated as a restart
+  wall, not a stop. Both the “that” and no-“that” wordings are matched. The
+  5-second page checker also detects it as a backup and restarts the signup.
+  Other generic “you're human” checks keep the normal wall-mode behavior instead
+  of forcing a restart every time.
+- Any unknown page error that stays visible for more than 10 seconds restarts
+  the flow instead of leaving it stuck, even while the create wizard is busy.
+- During 2FA email re-authentication it also waits for the timer, requests one
+  new code, and shows the code box once.
+- After **I agree**, a generic bot/verification wall stops the flow. The
+  “Confirm (that) you're human to use your profile” wall is the exception and
+  restarts. Otherwise the extension detects “Save your login info”, “Connect to
+  Facebook” or “Add a profile photo”, skips those pages and opens Accounts
+  Center 2FA.
+
+## Accounts Center 2FA setup
+
+**Auto setup** opens:
+
+`https://accountscenter.instagram.com/password_and_security/two_factor/?theme=dark&entry_point=app_settings`
+
+It turns 2FA **off first** when an authenticator is already configured, then
+turns it **on again** with a fresh key:
+
+1. **Get started** / **Manage authentication**.
+2. Remove the existing authenticator (2FA off).
+3. Add a new authenticator, name the device.
+4. Read the key from the page (or click **Can't scan it?**).
+5. Copy the key in four-character groups, e.g. `EHFT AKEF F5OO 5FR2`.
+6. Enter the generated 6- or 8-digit code and confirm **Your two-factor
+   authentication has been set up**.
+7. Click the bot's **✅ Account registered** button, wait for the report, download
+   `{username}.json`, then start the next account when **Loop** is on.
+
+The post-signup “Set up extra protection” wizard uses the same steps. Accounts
+Center may ask for an email code before changing 2FA. In backend mode the
+extension waits up to three minutes for **Get extra email code** and another
+three minutes for the code reply, instead of falling back to manual entry after
+a few seconds.
+
+Popup → **2FA** tab:
+
+- **Code source** — `auto`, `totp`, `email`, `manual`.
+- **Authenticator secret** — base32 or a full `otpauth://` link.
+- **Code digits** — 6 or 8.
+- **Auto setup 2FA (off → on)** — same Accounts Center wizard from the popup.
+- **Generate now**, **Copy key**, **Save 2FA**, **Download {username}.json**.
+
+## `{username}.json`
+
+Written after account creation, after 2FA setup, or on demand:
+
+```json
+{
+  "username": "alex4646034",
+  "firstName": "Alex",
+  "fullName": "Alex Morgan",
+  "password": "…",
+  "email": "…",
+  "userId": "…",
+  "twoFactorSecret": "EHFTAKEFF5OO5FR2",
+  "twoFactorDigits": 6,
+  "twoFactorPeriod": 30,
+  "twoFactorCode": "123456",
+  "twoFactorEnabled": true,
+  "savedAt": "2026-01-01T00:00:00.000Z",
+  "cookies": [ … ],
+  "origins": [{ "origin": "https://www.instagram.com", "localStorage": { … } }]
+}
+```
+
+The background worker downloads it; if the worker is unavailable, the content
+script falls back to a Blob/anchor download.
+
+## 5-second page checker
+
+Every 5 seconds the content script records the URL, visible text and visible
+inputs. It then:
+
+- resumes an active create flow after a reload or SPA navigation;
+- resumes a 2FA setup after a reload;
+- stops on a verification wall instead of looping;
+- after 30 seconds with no page change, dismisses dialogs and tries common
+  primary actions (`Next`, `Continue`, `I agree`, `Agree`, `Get started`,
+  `Confirm`, `Done`, `Save`);
+- guards against duplicate resumes with a busy flag.
+
+The wizard loop also has broad fallbacks for email, code, password, birthday,
+name, username, terms and unknown intermediate pages.
+
+## Mail service
+
+Popup → **Mail**, or the **Mail service** dropdown in the floating menu:
+
+| Service | Address | Codes |
+|---------|---------|-------|
+| **Custom** (default) | your own address | auto-fill off; type the code once |
+| **Instagram Temp Mail** | `instatempmail.com` Livewire API | fetched and filled automatically |
+| **temp.tf** | Outlook inbox API | fetched and filled automatically |
+| **mail.tm** | free mailbox API | fetched and filled automatically |
+
+The choice is stored in `ig_mail_provider`; the address and messages live in
+`ig_mail_box` / `ig_mail_inbox`.
+
+## Render backend preset
+
+The Create tab and the floating menu include a one-click preset for the Render
+bridge at `https://telegram-userbot-bridge-dhcr.onrender.com`.
+
+- **Backend URL** — prefilled with the bridge URL.
+- **X-Key** — built into this personal build. Leave the field blank to use it;
+  typing a value overrides it. The `rnd_…` value is the backend's default
+  **2FA key** (`DEFAULT_TWOFA_KEY`), not the API auth key.
+- **2FA key** — prefilled with `rnd_jzIfJRf9nWnzP4sQ1pW1Ax4ErMLv`; sent as
+  `/key <2fa key>` by the preset.
+
+**Run create-task preset** creates a session and drives the bot's real menu:
+`📋 Tasks` → `📱 Create Inst (2FA)` → `▶️ Start` → `📥 Get code` → optional
+`📧 Get extra email code for 2FA` → send the 2FA key → `✅ Account registered`.
+It shows the captured `code`, `code_2fa` and `one_time_code`. The bot often sends
+“Searching…” before the actual code, so the extension polls the session messages
+for the later code instead of stopping at the first reply. After 2FA the extension
+does not guess the button text: it reads the bot message, clicks the real
+**✅ Account registered** button, and waits for the report confirmation.
+**Balance** sends `/balance`, **Cancel** sends `/cancel`, and **Force stop all**
+sends **❌ Cancel**, stops the session, clears cookies/site storage and resets
+local task state. It never sends `/force` and keeps the render cache.
+**Loop** (on by default) sends **❌ Cancel** to return the bot to its menu, stops
+the finished session, clears Instagram cookies and site storage, keeps the render
+cache, detaches the old tabs, asks the bot for another account and starts the next
+signup directly at the signup email page. Turn it off in the popup or floating menu
+to stop after one account.
+**Test connection** checks `/health`, and **Stop backend session** calls the
+session stop endpoint. The flow can take a few minutes; keep the popup open.
+
+The manifest allows `https://*.onrender.com/*` so the extension can reach the
+bridge directly from the service worker.
+
+## Files
+
+| File | Purpose |
+|------|---------|
+| `manifest.json` | MV3 manifest; runs on instagram.com and accountscenter.instagram.com |
+| `content.js` | Shadow-DOM menu, signup wizard, 2FA setup, 5s page checker |
+| `mail.js` | Content script for the `instatempmail.com` inbox tab fallback |
+| `background.js` | Service worker: cookies, downloads, logs, temp-mail providers |
+| `popup.html` / `popup.js` | Tabbed UI: Create, 2FA, Mail, Log |
+| `test_menu.py` | Floating menu, drag, popup and mobile test (24 checks) |
+| `test_create_account.py` | End-to-end signup wizard + resend cooldown (8 checks) |
+| `test_create_onboarding.py` | Signup → reloaded onboarding → Accounts Center 2FA (11 checks) |
+| `test_post_signup_2fa.py` | Post-signup 2FA wizard and JSON export (13 checks) |
+| `test_2fa_setup.py` | Accounts Center 2FA off → on, email reauth, JSON (17 checks) |
+| `test_page_check.py` | 5-second page checker resumes an active create flow (5 checks) |
+| `test_mail_autofill.py` | Temp-mail address + automatic signup code (10 checks) |
+| `test_mail_api.py` | instatempmail.com API mailbox (11 checks) |
+| `test_bot_retry.py` | Verification wall retry, give-up, pause, cooldown (24 checks) |
+| `test_backend_preset.py` | Bot account info starts the signup, built-in key, test/stop calls (14 checks) |
+| `test_backend_2fa.py` | Bot supplies extra email and one-time codes; key sent once, success screen, Account registered button, report, ❌ Cancel and loop restart (18 checks) |
+| `test_backend_force.py` | `/balance`, `/cancel`, ❌ Cancel Force stop, cookie clearing, rejected-code cookie retention, retries and signup-page loop restart (21 checks) |
+| `test_code_rejected.py` | Rejected signup code restarts from the first page (5 checks) |
+| `test_page_error_restart.py` | Unknown page error visible for 10s restarts the flow (5 checks) |
+| `test_profile_human_wall.py` | 5-second checker restarts on the profile human wall (4 checks) |
+
+
+## Testing
+
+```bash
+cd /workspace/project/extracted
+IG_TEST_HEADLESS=1 python3 test_menu.py
+IG_TEST_HEADLESS=1 python3 test_create_account.py
+IG_TEST_HEADLESS=1 python3 test_create_onboarding.py
+IG_TEST_HEADLESS=1 IG_TEST_DIGITS=8 python3 test_post_signup_2fa.py
+IG_TEST_HEADLESS=1 python3 test_2fa_setup.py
+IG_TEST_HEADLESS=1 python3 test_page_check.py
+IG_TEST_HEADLESS=1 python3 test_bot_retry.py
+IG_TEST_HEADLESS=1 python3 test_mail_autofill.py
+IG_TEST_HEADLESS=1 python3 test_mail_api.py
+IG_TEST_HEADLESS=1 python3 test_backend_preset.py
+IG_TEST_HEADLESS=1 python3 test_backend_2fa.py
+IG_TEST_HEADLESS=1 python3 test_backend_force.py
+IG_TEST_HEADLESS=1 python3 test_code_rejected.py
+IG_TEST_HEADLESS=1 python3 test_page_error_restart.py
+IG_TEST_HEADLESS=1 python3 test_profile_human_wall.py
+```
+
+The 2FA tests use the requested test key **`EHFT AKEF F5OO 5FR2`**
+(normalised `EHFTAKEFF5OO5FR2`). Expected results:
+
+- `test_menu.py` — 24/24
+- `test_create_account.py` — 8/8
+- `test_create_onboarding.py` — 11/11
+- `test_post_signup_2fa.py` — 13/13
+- `test_2fa_setup.py` — 17/17
+- `test_page_check.py` — 5/5
+- `test_bot_retry.py` — 24/24
+- `test_mail_autofill.py` — 10/10
+- `test_backend_preset.py` — 14/14
+- `test_backend_2fa.py` — 18/18
+- `test_backend_force.py` — 21/21
+- `test_code_rejected.py` — 5/5
+- `test_page_error_restart.py` — 5/5
+- `test_profile_human_wall.py` — 4/4
+- `test_mail_api.py` — 11/11
+
+## Notes
+
+Only use this on accounts you own. Instagram may rate-limit or suspend accounts
+that show automated behaviour.

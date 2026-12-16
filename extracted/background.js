@@ -1,0 +1,1810 @@
+/**
+ * Background service worker.
+ *
+ * Content scripts cannot use chrome.cookies / chrome.downloads directly,
+ * so all privileged work is proxied here. This worker also owns the temp-mail
+ * layer: it keeps one inbox per selected provider and normalises every message
+ * into `{ codes: [{ code, at }], messages: [...] }` so the Instagram content
+ * script only has to ask for "the newest code".
+ */
+
+const logs = [];
+const MAX_LOGS = 300;
+
+const pushLog = (msg) => {
+  logs.push({ time: new Date().toISOString(), msg });
+  if (logs.length > MAX_LOGS) logs.shift();
+};
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* ------------------------------------------------------------------ *
+ *  mail providers
+ * ------------------------------------------------------------------ */
+
+const MAIL_PROVIDERS = {
+  instatempmail: {
+    id: "instatempmail",
+    label: "Instagram Temp Mail (instatempmail.com API)",
+    short: "instatempmail",
+    auto: true,
+    kind: "api",
+    inboxUrl: "https://instatempmail.com/temp-mail-for-instagram",
+  },
+  tempmail: {
+    id: "tempmail",
+    label: "temp.tf — Outlook inbox",
+    short: "temp.tf",
+    auto: true,
+    kind: "api",
+  },
+  mailtm: {
+    id: "mailtm",
+    label: "mail.tm — free mailbox",
+    short: "mail.tm",
+    auto: true,
+    kind: "api",
+  },
+  custom: {
+    id: "custom",
+    label: "Custom — my own email (type codes manually)",
+    short: "custom",
+    auto: false,
+    kind: "manual",
+  },
+};
+
+const DEFAULT_PROVIDER = "custom";
+
+const MK = {
+  provider: "ig_mail_provider",
+  box: "ig_mail_box",
+  inbox: "ig_mail_inbox",
+  tab: "ig_mail_tab",
+};
+
+const rand = (n) => {
+  const chars = "abcdefghijkmnpqrstuvwxyz23456789";
+  let s = "";
+  for (let i = 0; i < n; i++) s += chars[Math.floor(Math.random() * chars.length)];
+  return s;
+};
+
+const stripHtml = (html) =>
+  String(html || "")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** 6- and 8-digit codes, most relevant first. */
+const extractCodes = (text) => {
+  const out = [];
+  const s = String(text || "");
+  const near = s.matchAll(/(?:code|confirmation|verification|verify|otp|2fa)[^0-9]{0,40}(\d{6}|\d{8})/gi);
+  for (const m of near) if (!out.includes(m[1])) out.push(m[1]);
+  const all = s.match(/\b(?:\d{6}|\d{8})\b/g) || [];
+  for (const c of all) if (!out.includes(c)) out.push(c);
+  return out;
+};
+
+const getProviderId = async () => {
+  const r = await chrome.storage.local.get([MK.provider]);
+  const id = r[MK.provider];
+  return MAIL_PROVIDERS[id] ? id : DEFAULT_PROVIDER;
+};
+
+const getBox = async () => {
+  const r = await chrome.storage.local.get([MK.box]);
+  return r[MK.box] || null;
+};
+
+const saveBox = async (box) => {
+  await chrome.storage.local.set({ [MK.box]: box });
+  return box;
+};
+
+/**
+ * Merge a fresh inbox read into storage. Codes keep the timestamp they were
+ * first seen at, so "give me a code newer than X" stays accurate even when the
+ * provider keeps returning the same message.
+ */
+const mergeInbox = async ({ provider, email, messages, codes }) => {
+  const r = await chrome.storage.local.get([MK.inbox]);
+  const prev = r[MK.inbox] || {};
+  const now = Date.now();
+  const prevAt = new Map((prev.codes || []).map((c) => [c.code, c.at]));
+  const merged = [];
+
+  for (const code of codes || []) {
+    if (!code) continue;
+    if (merged.some((c) => c.code === String(code))) continue;
+    merged.push({ code: String(code), at: prevAt.get(String(code)) || now });
+  }
+  for (const [code, at] of prevAt) {
+    if (!merged.some((c) => c.code === code)) merged.push({ code, at });
+  }
+  merged.sort((a, b) => b.at - a.at);
+
+  const state = {
+    provider,
+    email: email || (prev.provider === provider ? prev.email : "") || "",
+    codes: merged.slice(0, 25),
+    messages: (messages || []).slice(0, 12),
+    updatedAt: now,
+  };
+  await chrome.storage.local.set({ [MK.inbox]: state });
+  return state;
+};
+
+/* ---------------- instatempmail.com (Livewire JSON API) ---------------- */
+
+const IST = {
+  base: "https://instatempmail.com",
+  page: "https://instatempmail.com/temp-mail-for-instagram",
+  domains: ["ovento.store", "navero.biz"],
+};
+
+const istDecode = (s) =>
+  String(s || "")
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+
+/** Livewire serialises arrays as [data, {s:"arr"}]; unwrap that. */
+const istUnwrap = (v) =>
+  Array.isArray(v) && v.length === 2 && v[1] && typeof v[1] === "object" && v[1].s ? v[0] : v;
+
+/** GET the inbox page: CSRF token + one snapshot per Livewire component. */
+const istPage = async () => {
+  const res = await fetch(IST.page, {
+    credentials: "include",
+    cache: "no-store",
+    headers: { Accept: "text/html,application/xhtml+xml" },
+  });
+  if (!res.ok) throw new Error("page HTTP " + res.status);
+  const html = await res.text();
+  const token = (html.match(/name="csrf-token"\s+content="([^"]+)"/) || [])[1] || "";
+  if (!token) throw new Error("no csrf token on the page");
+
+  const comps = {};
+  const re = /wire:snapshot="([^"]+)"/g;
+  let m;
+  while ((m = re.exec(html))) {
+    const raw = istDecode(m[1]);
+    let snap;
+    try { snap = JSON.parse(raw); } catch (e) { continue; }
+    const name = snap && snap.memo && snap.memo.name;
+    if (name) comps[name] = { raw, snap };
+  }
+  return { token, comps, html };
+};
+
+/** POST /livewire/update — same payload the page's own JS sends. */
+const istCall = async (token, comp, updates, method, params) => {
+  const body = {
+    _token: token,
+    components: [
+      {
+        snapshot: comp.raw,
+        updates: updates || {},
+        calls: [{ path: "", method, params: params || [] }],
+      },
+    ],
+  };
+  const res = await fetch(IST.base + "/livewire/update", {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      "X-CSRF-TOKEN": token,
+      "X-Livewire": "1",
+      Referer: IST.page,
+    },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error("livewire HTTP " + res.status);
+  return res.json();
+};
+
+/** The site reports refusals (daily limit, bad domain) as a showAlert dispatch. */
+const istAlert = (payload) => {
+  for (const c of payload.components || []) {
+    for (const d of (c.effects && c.effects.dispatches) || []) {
+      if (d.name === "showAlert" && d.params && d.params[0]) return d.params[0].message || "";
+    }
+  }
+  return "";
+};
+
+const istMessages = (payload) => {
+  const out = [];
+  const rendered = [];
+
+  for (const c of payload.components || []) {
+    let snap;
+    try { snap = JSON.parse(c.snapshot); } catch (e) { snap = null; }
+    const list = snap ? istUnwrap(snap.data && snap.data.messages) : null;
+
+    if (Array.isArray(list)) {
+      for (const m of list) {
+        if (!m || typeof m !== "object") continue;
+        out.push({
+          from: String(m.from || m.sender || m.from_email || ""),
+          subject: String(m.subject || m.title || ""),
+          text: [m.subject, m.body, m.text, m.preview, m.snippet, stripHtml(m.html)]
+            .filter(Boolean)
+            .join("\n"),
+          at: Date.parse(m.date || m.created_at || m.received_at || "") || 0,
+        });
+      }
+    }
+    const html = (c.effects && c.effects.html) || "";
+    if (html) rendered.push(stripHtml(html));
+  }
+
+  // Structured list missing? Fall back to the rendered rows so codes are still found.
+  if (!out.length && rendered.length) {
+    out.push({ from: "", subject: "", text: rendered.join("\n"), at: Date.now() });
+  }
+  return out;
+};
+
+/** Create a mailbox through the API. Throws with the site's own message on refusal. */
+const istNew = async (user, domain) => {
+  const first = await istPage();
+  const assigned = (p) => {
+    const app = p.comps["frontend.app"];
+    const v = app && istUnwrap(app.snap.data && app.snap.data.email);
+    return v ? String(v) : "";
+  };
+  const auto = assigned(first);
+
+  const actions = first.comps["frontend.actions"];
+  if (!actions) throw new Error("create form not found on the page");
+
+  const domains = istUnwrap(actions.snap.data && actions.snap.data.domains) || [];
+  const useDomain = domain || domains[0] || IST.domains[0];
+  const useUser = user || "ig" + rand(9);
+
+  let payload = null;
+  let alert = "";
+  try {
+    payload = await istCall(first.token, actions, { user: useUser, domain: useDomain }, "create", []);
+    alert = istAlert(payload);
+  } catch (e) {
+    alert = e.message;
+  }
+
+  // The address lives in the Laravel session, so a fresh GET renders it.
+  const after = await istPage();
+  let email = "";
+  if (!alert) {
+    email = assigned(after);
+    if (!email && payload) {
+      for (const c of payload.components || []) {
+        let snap;
+        try { snap = JSON.parse(c.snapshot); } catch (e) { continue; }
+        const v = istUnwrap(snap.data && snap.data.email);
+        if (v) { email = String(v); break; }
+        const list = istUnwrap(snap.data && snap.data.emails);
+        if (Array.isArray(list) && list.length) {
+          const last = list[list.length - 1];
+          email = typeof last === "string" ? last : (last && (last.email || last.address)) || "";
+          if (email) break;
+        }
+      }
+    }
+  }
+
+  // Daily limit reached? Keep the address the site already handed to this session.
+  if (!email && auto) {
+    pushLog("instatempmail api: " + (alert || "no new address") + " — keeping " + auto);
+    return { ok: true, email: auto, messages: [], codes: [] };
+  }
+  if (!email) throw new Error(alert || "the site returned no address");
+
+  return { ok: true, email, messages: [], codes: [] };
+};
+
+/** Read the inbox through the API. */
+const istRead = async () => {
+  const page = await istPage();
+  const app = page.comps["frontend.app"];
+  if (!app) throw new Error("inbox component not found on the page");
+
+  let email = "";
+  const v = istUnwrap(app.snap.data && app.snap.data.email);
+  if (v) email = String(v);
+  if (!email) throw new Error("no mailbox on the inbox page");
+
+  let messages = [];
+  try {
+    messages = istMessages(await istCall(page.token, app, {}, "fetchMessages", []));
+  } catch (e) {
+    // The live component answers 500 for this method; the rendered page still has the rows.
+    pushLog("instatempmail api: fetchMessages unavailable (" + e.message + "), reading the rendered page");
+  }
+  if (!messages.length) {
+    const text = stripHtml(page.html);
+    if (text) messages = [{ from: "", subject: "", text, at: Date.now() }];
+  }
+
+  const codes = [];
+  for (const m of messages) {
+    for (const c of extractCodes([m.subject, m.text].filter(Boolean).join("\n"))) {
+      if (!codes.includes(c)) codes.push(c);
+    }
+  }
+  return { ok: true, email, messages, codes };
+};
+
+/* ---------------- instatempmail.com (tab scraper fallback) ---------------- */
+
+const ensureMailTab = async () => {
+  const tabs = await chrome.tabs.query({ url: ["https://instatempmail.com/*"] });
+  if (tabs.length) return tabs[0];
+
+  const r = await chrome.storage.local.get([MK.tab]);
+  if (r[MK.tab]) {
+    try {
+      const t = await chrome.tabs.get(r[MK.tab]);
+      if (t) return t;
+    } catch (e) { /* tab is gone */ }
+  }
+
+  const created = await chrome.tabs.create({
+    url: MAIL_PROVIDERS.instatempmail.inboxUrl,
+    active: false,
+  });
+  await chrome.storage.local.set({ [MK.tab]: created.id });
+  return created;
+};
+
+const waitTabComplete = async (tabId, tries = 50) => {
+  for (let i = 0; i < tries; i++) {
+    try {
+      const t = await chrome.tabs.get(tabId);
+      if (t.status === "complete") return t;
+    } catch (e) {
+      return null;
+    }
+    await sleep(400);
+  }
+  try { return await chrome.tabs.get(tabId); } catch (e) { return null; }
+};
+
+const sendToTab = (tabId, msg) =>
+  new Promise((resolve) => {
+    chrome.tabs.sendMessage(tabId, msg, (resp) => {
+      if (chrome.runtime.lastError) resolve({ ok: false, error: chrome.runtime.lastError.message });
+      else resolve(resp || { ok: false, error: "no response" });
+    });
+  });
+
+const readInstaTab = async (opts = {}) => {
+  const tab = await ensureMailTab();
+  if (!tab || !tab.id) return { ok: false, error: "could not open the inbox tab" };
+
+  await waitTabComplete(tab.id);
+  await sleep(opts.fresh ? 800 : 400);
+
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const resp = await sendToTab(tab.id, { action: opts.fresh ? "mailNew" : "mailRead" });
+    if (resp && resp.ok) return resp;
+    try {
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["mail.js"] });
+    } catch (e) { /* already injected or blocked */ }
+    await sleep(1200);
+  }
+  return { ok: false, error: "inbox tab did not answer" };
+};
+
+/* ---------------- temp.tf (JSON API) ---------------- */
+
+const tempTfNew = async () => {
+  const res = await fetch("https://temp.tf/api/account?providers=outlook&dot=0&plus=1", {
+    headers: { Referer: "https://temp.tf/" },
+  });
+  const data = await res.json();
+  return data.email || "";
+};
+
+const tempTfInbox = async (email) => {
+  const res = await fetch("https://temp.tf/api/check", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Referer: "https://temp.tf/" },
+    body: JSON.stringify({ email, wait: false }),
+  });
+  const data = await res.json();
+  const items = Array.isArray(data) ? data : data.data || [];
+  return items.map((m) => ({
+    from: m.from || "",
+    subject: m.subject || "",
+    text: [m.subject, m.text, m.body].filter(Boolean).join("\n"),
+  }));
+};
+
+/* ---------------- mail.tm (REST API) ---------------- */
+
+const mailTmNew = async () => {
+  const res = await fetch("https://api.mail.tm/domains", { headers: { Accept: "application/json" } });
+  const data = await res.json();
+  const list = Array.isArray(data) ? data : data["hydra:member"] || [];
+  const domain = (list.find((d) => d.isActive) || list[0] || {}).domain;
+  if (!domain) throw new Error("mail.tm returned no domain");
+
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const address = "ig" + rand(10) + "@" + domain;
+    const password = rand(18) + "Aa1";
+    const created = await fetch("https://api.mail.tm/accounts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ address, password }),
+    });
+    if (created.ok) return { email: address, password };
+  }
+  throw new Error("mail.tm refused to create a mailbox");
+};
+
+const mailTmToken = async (box) => {
+  if (!box || !box.email || !box.password) return "";
+  const res = await fetch("https://api.mail.tm/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ address: box.email, password: box.password }),
+  });
+  if (!res.ok) return "";
+  const data = await res.json();
+  return data.token || "";
+};
+
+const mailTmInbox = async (box) => {
+  const token = await mailTmToken(box);
+  if (!token) throw new Error("mail.tm login failed");
+  const auth = { Authorization: "Bearer " + token, Accept: "application/json" };
+
+  const res = await fetch("https://api.mail.tm/messages", { headers: auth });
+  const data = await res.json();
+  const list = Array.isArray(data) ? data : data["hydra:member"] || [];
+
+  const out = [];
+  for (const m of list.slice(0, 8)) {
+    let text = [m.subject, m.intro].filter(Boolean).join("\n");
+    try {
+      const full = await (await fetch("https://api.mail.tm/messages/" + m.id, { headers: auth })).json();
+      const html = Array.isArray(full.html) ? full.html.join("\n") : full.html || "";
+      const plain = Array.isArray(full.text) ? full.text.join("\n") : full.text || "";
+      text += "\n" + plain + "\n" + stripHtml(html);
+    } catch (e) { /* keep the preview */ }
+    out.push({
+      from: (m.from && m.from.address) || "",
+      subject: m.subject || "",
+      text,
+      at: Date.parse(m.createdAt) || 0,
+    });
+  }
+  return out;
+};
+
+/* ---------------- unified inbox read ---------------- */
+
+const readInbox = async () => {
+  const provider = await getProviderId();
+
+  if (provider === "custom") {
+    const r = await chrome.storage.local.get([MK.inbox]);
+    const prev = r[MK.inbox] || {};
+    return { ok: true, provider, email: prev.email || "", codes: [], messages: [], manual: true };
+  }
+
+  if (provider === "instatempmail") {
+    let resp = null;
+    try {
+      resp = await istRead();
+      pushLog("instatempmail api: read " + resp.email + " (" + resp.codes.length + " codes)");
+    } catch (e) {
+      pushLog("instatempmail api read failed (" + e.message + ") — falling back to the inbox tab");
+      resp = await readInstaTab();
+    }
+    if (resp && resp.ok) {
+      const state = await mergeInbox({
+        provider,
+        email: resp.email,
+        messages: resp.messages || [],
+        codes: resp.codes || [],
+      });
+      if (resp.email) await saveBox({ provider, email: resp.email });
+      return { ok: true, ...state };
+    }
+    const r = await chrome.storage.local.get([MK.inbox]);
+    const prev = r[MK.inbox] || {};
+    return {
+      ok: true,
+      provider,
+      stale: true,
+      codes: prev.codes || [],
+      messages: prev.messages || [],
+      email: prev.email || "",
+    };
+  }
+
+  let box = await getBox();
+  if (provider === "tempmail" && (!box || box.provider !== provider || !box.email)) {
+    const email = await tempTfNew();
+    if (!email) throw new Error("temp.tf returned no address");
+    box = await saveBox({ provider, email });
+  }
+  if (provider === "mailtm" && (!box || box.provider !== provider || !box.email || !box.password)) {
+    box = await saveBox({ provider, ...(await mailTmNew()) });
+  }
+  if (!box || !box.email) throw new Error("no mailbox yet — press New address");
+
+  const messages = provider === "tempmail" ? await tempTfInbox(box.email) : await mailTmInbox(box);
+  const codes = [];
+  for (const m of messages) {
+    for (const c of extractCodes([m.subject, m.text].filter(Boolean).join("\n"))) {
+      if (!codes.includes(c)) codes.push(c);
+    }
+  }
+  const state = await mergeInbox({ provider, email: box.email, messages, codes });
+  return { ok: true, ...state };
+};
+
+/* ------------------------------------------------------------------ *
+ *  message router
+ * ------------------------------------------------------------------ */
+
+
+/* ------------------------------------------------------------------ *
+ *  render backend preset
+ * ------------------------------------------------------------------ */
+
+const BACKEND_DEFAULT_URL = "https://telegram-userbot-bridge-dhcr.onrender.com";
+const BACKEND_DEFAULT_KEY = "gbdgHI98RD7cDhts6uzlrjcr_aL-aLe60LaYJhUjh9jZL5o0lZj3uY-7gaONq_YE";
+const BACKEND_DEFAULT_TWOFA = "rnd_jzIfJRf9nWnzP4sQ1pW1Ax4ErMLv";
+const BACKEND_CLIENT_ID = "ig-extension";
+
+const BACKEND_NAV_STEPS = [
+  { action: "click", label: "Tasks", wait_seconds: 10, optional: true },
+  { action: "click", label: "Create Inst", wait_seconds: 10, optional: true },
+  { action: "click", label: "Start", wait_seconds: 30, optional: true },
+];
+
+const backendConfig = async () => {
+  const r = await chrome.storage.local.get([
+    "ig_backend_url", "ig_backend_key", "ig_backend_twofa", "ig_backend_session",
+  ]);
+  return {
+    url: String(r.ig_backend_url || BACKEND_DEFAULT_URL).replace(/\/+$/, ""),
+    key: String(r.ig_backend_key || BACKEND_DEFAULT_KEY),
+    twofa: String(r.ig_backend_twofa || BACKEND_DEFAULT_TWOFA),
+    sessionId: String(r.ig_backend_session || ""),
+  };
+};
+
+const backendErrorText = (data, status) => {
+  if (!data) return "HTTP " + status;
+  if (typeof data === "string") return data;
+  if (typeof data.error === "string") return data.error;
+  const d = data.detail;
+  if (typeof d === "string") return d;
+  if (d && typeof d.error === "string") return d.error;
+  if (d) return JSON.stringify(d);
+  return "HTTP " + status;
+};
+
+const backendFetch = async (base, key, path, opts = {}) => {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), opts.timeout || 120000);
+  try {
+    const headers = { Accept: "application/json", "X-Client-Id": BACKEND_CLIENT_ID };
+    if (key) headers["X-Key"] = key;
+    if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+    const res = await fetch(base + path, {
+      method: opts.method || "GET",
+      headers,
+      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+      cache: "no-store",
+      signal: ctrl.signal,
+    });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
+    if (!res.ok) throw new Error(backendErrorText(data, res.status));
+    return data;
+  } catch (e) {
+    if (e && e.name === "AbortError") throw new Error("Backend request timed out");
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const backendCode = (text, digits) => {
+  const m = String(text || "").match(new RegExp(`(?:^|\\D)(\\d{${digits}})(?!\\d)`));
+  return m ? m[1] : "";
+};
+
+const backendFlow = async (cfg, sessionId, steps, opts = {}) => {
+  if (opts.probe !== false) await backendProbe(cfg, sessionId, { timeout: 3000 });
+  const run = () => backendFetch(cfg.url, cfg.key, `/api/v1/sessions/${sessionId}/flows/create-task`, {
+    method: "POST",
+    body: {
+      twofa_key: cfg.twofa,
+      create_button: "Create Task",
+      timeout_seconds: 30,
+      steps,
+    },
+    timeout: 420000,
+  });
+  try {
+    return await run();
+  } catch (e) {
+    if (backendBusyError(e)) {
+      await backendCancelBestEffort(cfg, sessionId);
+      await sleep(1500);
+      return await run();
+    }
+    throw e;
+  }
+};
+
+const backendMessages = (cfg, sessionId, after) =>
+  backendFetch(cfg.url, cfg.key, `/api/v1/sessions/${sessionId}/messages?after=${after || 0}&limit=50`, {
+    timeout: 30000,
+  });
+
+const backendSetCursor = async (value) => {
+  try { await chrome.storage.local.set({ ig_backend_cursor: Number(value) || 0 }); } catch (e) {}
+};
+
+const backendGetCursor = async () => {
+  try {
+    const r = await chrome.storage.local.get(["ig_backend_cursor"]);
+    return Number(r.ig_backend_cursor) || 0;
+  } catch (e) { return 0; }
+};
+
+const backendBusyText = (text) =>
+  /another session is awaiting|awaiting a telegram reply|retry shortly/i.test(String(text || ""));
+
+const backendBusyError = (e) => backendBusyText(e && (e.message || e));
+
+const backendSendText = (cfg, sessionId, text, timeout = 45000) =>
+  backendFetch(cfg.url, cfg.key, `/api/v1/sessions/${sessionId}/messages`, {
+    method: "POST",
+    body: { text },
+    timeout,
+  });
+
+/** Send a bot command and wait for its incoming reply. */
+const backendCommand = async (cfg, sessionId, text, timeout = 6000) => {
+  const before = await backendMessages(cfg, sessionId, await backendGetCursor()).catch(() => null);
+  if (before && before.next_cursor != null) await backendSetCursor(before.next_cursor);
+  await backendSendText(cfg, sessionId, text);
+  const found = await backendPollMessages(
+    cfg,
+    sessionId,
+    (all, batch) => (batch || []).find(
+      (m) => m && String(m.text || "").trim() && String(m.direction || "").toLowerCase() !== "out"
+    ) || null,
+    timeout
+  );
+  return found.hit ? String(found.hit.text || "").trim() : "";
+};
+
+const BACKEND_FORCE_COMMANDS = ["❌ Cancel"];
+
+/** Leave the bot's current flow with the cancel button, not the force command. */
+const backendCancelBotFlow = async (cfg, sessionId, timeout = 8000) => {
+  let lastError = "";
+  for (const command of BACKEND_FORCE_COMMANDS) {
+    try {
+      const reply = await backendCommand(cfg, sessionId, command, timeout);
+      if (reply) return { command, reply, error: "" };
+    } catch (e) {
+      lastError = e.message || String(e);
+    }
+  }
+  return { command: BACKEND_FORCE_COMMANDS[0], reply: "", error: lastError };
+};
+
+const backendCancelBestEffort = async (cfg, sessionId) => {
+  if (!cfg || !sessionId) return false;
+  try {
+    await backendSendText(cfg, sessionId, "/cancel", 15000);
+    await sleep(2000);
+    return true;
+  } catch (e) {
+    return false;
+  }
+};
+
+const backendProbe = async (cfg, sessionId, opts = {}) => {
+  const command = opts.command || "/balance";
+  const timeout = opts.timeout || 3000;
+  const pending = { ok: true, command, reply: "checking…", at: Date.now() };
+  try { await chrome.storage.local.set({ ig_backend_probe: pending }); } catch (e) {}
+  chrome.runtime.sendMessage({ action: "ig.backend.probe", probe: pending }).catch(() => {});
+  let result;
+  try {
+    let reply = await backendCommand(cfg, sessionId, command, timeout);
+    if (backendBusyText(reply)) {
+      await backendCancelBestEffort(cfg, sessionId);
+      reply = await backendCommand(cfg, sessionId, "/balance", timeout);
+    }
+    result = { ok: true, command, reply: reply || "", at: Date.now() };
+  } catch (e) {
+    result = { ok: false, command, error: e.message || String(e), at: Date.now() };
+    if (backendBusyError(e)) await backendCancelBestEffort(cfg, sessionId);
+  }
+  try { await chrome.storage.local.set({ ig_backend_probe: result }); } catch (e) {}
+  chrome.runtime.sendMessage({ action: "ig.backend.probe", probe: result }).catch(() => {});
+  return result;
+};
+
+const backendFlowCode = (flow, digits) => {
+  if (!flow) return "";
+  for (const step of flow.steps || []) {
+    const code = backendCode(step.message && step.message.text, digits);
+    if (code) return code;
+  }
+  for (const message of flow.messages || []) {
+    const code = backendCode(message.text, digits);
+    if (code) return code;
+  }
+  return "";
+};
+
+const backendParseAccount = (text) => {
+  const pick = (re) => {
+    const m = String(text || "").match(re);
+    return m ? String(m[1]).replace(/\s+/g, " ").trim() : "";
+  };
+  return {
+    fullName: pick(/First name:\s*([^\n]+)/i),
+    username: pick(/Login:\s*([^\s\n]+)/i),
+    password: pick(/Password:\s*([^\s\n]+)/i),
+    email: pick(/Email:\s*([^\s\n]+)/i),
+  };
+};
+
+const backendAccountFromFlow = (flow) => {
+  const texts = [];
+  for (const step of (flow && flow.steps) || []) {
+    if (step.message && step.message.text) texts.push(step.message.text);
+  }
+  for (const message of (flow && flow.messages) || []) {
+    if (message.text) texts.push(message.text);
+  }
+  for (const text of texts) {
+    const account = backendParseAccount(text);
+    if (account.email && account.username) return account;
+  }
+  return null;
+};
+
+const backendPollMessages = async (cfg, sessionId, predicate, timeout) => {
+  const deadline = Date.now() + timeout;
+  const seen = [];
+  while (Date.now() < deadline) {
+    const after = await backendGetCursor();
+    const data = await backendMessages(cfg, sessionId, after);
+    const batch = (data && data.messages) || [];
+    if (batch.length) {
+      seen.push(...batch);
+      await backendSetCursor((data && data.next_cursor) || after);
+    }
+    const hit = predicate ? predicate(seen, batch) : null;
+    if (hit) return { hit, messages: seen };
+    await sleep(1000);
+  }
+  return { hit: null, messages: seen };
+};
+
+const backendPollCode = async (cfg, sessionId, digits, timeout) => {
+  const found = await backendPollMessages(
+    cfg,
+    sessionId,
+    (all) => all.map((m) => backendCode(m.text, digits)).find(Boolean),
+    timeout
+  );
+  return found.hit || "";
+};
+
+const backendButtonLabel = (button) => {
+  if (typeof button === "string") return button;
+  if (!button || typeof button !== "object") return "";
+  return String(button.text || button.label || button.title || button.name || "");
+};
+
+const backendButtonSeen = (messages, label) => {
+  const wanted = String(label || "").toLowerCase();
+  return (messages || []).some((message) =>
+    (message.buttons || []).some((row) =>
+      (Array.isArray(row) ? row : [row]).some((button) =>
+        backendButtonLabel(button).toLowerCase().includes(wanted)
+      )
+    )
+  );
+};
+
+const backendClick = async (cfg, sessionId, label, wait, optional = true, opts = {}) => {
+  const flow = await backendFlow(cfg, sessionId, [
+    { action: "click", label, wait_seconds: wait, optional },
+  ], opts);
+  if (flow && flow.next_cursor != null) await backendSetCursor(flow.next_cursor);
+  return flow;
+};
+
+const backendClickWhenReady = async (cfg, sessionId, label, wait, timeout, opts = {}) => {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const flow = await backendClick(cfg, sessionId, label, wait, true, opts);
+    const step = flow && flow.steps && flow.steps[0];
+    if (step && step.status !== "skipped") return flow;
+    const seen = await backendPollMessages(
+      cfg,
+      sessionId,
+      (all) => backendButtonSeen(all, label),
+      3000
+    );
+    if (seen.hit) continue;
+    await sleep(1000);
+  }
+  return null;
+};
+
+const backendFindButton = (messages, re) => {
+  for (const message of messages || []) {
+    for (const row of message.buttons || []) {
+      for (const button of (Array.isArray(row) ? row : [row])) {
+        const label = backendButtonLabel(button).trim();
+        if (label && re.test(label)) return { label, message };
+      }
+    }
+  }
+  return null;
+};
+
+const backendScanSession = async (cfg, sessionId, predicate, timeout) => {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const data = await backendMessages(cfg, sessionId, 0).catch(() => null);
+    const messages = (data && data.messages) || [];
+    const hit = predicate ? predicate(messages) : null;
+    if (hit) {
+      if (data && data.next_cursor != null) await backendSetCursor(data.next_cursor);
+      return { hit, messages };
+    }
+    await sleep(1000);
+  }
+  return { hit: null, messages: [] };
+};
+
+const backendConfirmRegistration = async (cfg, sessionId) => {
+  const found = await backendScanSession(
+    cfg,
+    sessionId,
+    (messages) => {
+      const report = messages.find((m) => /report has been received|report received/i.test(m.text || ""));
+      if (report) return { kind: "text", text: String(report.text || "").trim() };
+      const button = backendFindButton(messages, /account registered|confirm registration|confirm the task/i);
+      if (button) return { kind: "button", label: button.label };
+      const registered = messages.find((m) => /account registered/i.test(m.text || ""));
+      if (registered) return { kind: "text", text: String(registered.text || "").trim() };
+      const prompt = messages.find((m) =>
+        /press the button to confirm registration|confirm registration or cancel|confirm the task/i.test(m.text || "")
+      );
+      return prompt ? { kind: "prompt", text: String(prompt.text || "").trim() } : null;
+    },
+    45000
+  );
+  if (!found.hit) return { ok: false, error: "Bot did not show Account registered" };
+  if (found.hit.kind === "text") {
+    return { ok: true, confirmed: true, reply: found.hit.text, at: Date.now() };
+  }
+
+  // Do not send /balance here: the bot is waiting for this button, and a probe
+  // can be treated as another command and cancel the pending registration.
+  let label = found.hit.kind === "button" ? found.hit.label : "";
+  let flow = null;
+  if (!label) {
+    for (const candidate of ["✅ Account registered", "Account registered", "Confirm registration", "Confirm the task"]) {
+      const attempt = await backendClickWhenReady(cfg, sessionId, candidate, 30, 15000, { probe: false });
+      const step = attempt && attempt.steps && attempt.steps[0];
+      if (attempt && (!step || step.status !== "skipped")) {
+        label = candidate;
+        flow = attempt;
+        break;
+      }
+    }
+  }
+  if (!label) return { ok: false, error: "Bot confirmation button was not found" };
+  if (!flow) flow = await backendClickWhenReady(cfg, sessionId, label, 30, 30000, { probe: false });
+  if (!flow) return { ok: false, error: "Bot button was not clickable: " + label };
+  const report = await backendScanSession(
+    cfg,
+    sessionId,
+    (messages) => {
+      const hit = messages.find((m) => /report has been received|report received/i.test(m.text || ""));
+      return hit ? String(hit.text || "").trim() : null;
+    },
+    45000
+  );
+  return {
+    ok: true,
+    confirmed: true,
+    button: label,
+    reply: report.hit || "Account registered",
+    at: Date.now(),
+  };
+};
+
+const backendFindAccount = async (cfg, sessionId, timeout) => {
+  const data = await backendMessages(cfg, sessionId, 0).catch(() => null);
+  for (const message of (data && data.messages) || []) {
+    const account = backendParseAccount(message.text);
+    if (account.email && account.username) {
+      await backendSetCursor((data && data.next_cursor) || 0);
+      return account;
+    }
+  }
+  const found = await backendPollMessages(
+    cfg,
+    sessionId,
+    (all) => all.some((message) => {
+      const account = backendParseAccount(message.text);
+      return account.email && account.username;
+    }),
+    timeout
+  );
+  for (const message of found.messages) {
+    const account = backendParseAccount(message.text);
+    if (account.email && account.username) return account;
+  }
+  return null;
+};
+
+const BACKEND_STATE_KEYS = [
+  "ig_backend_session", "ig_backend_cursor", "ig_backend_assist", "ig_backend_account",
+  "ig_backend_last", "ig_backend_probe", "ig_backend_restarts",
+  "ig_create_state", "ig_signup_email", "ig_signup_name", "ig_signup_user",
+  "ig_signup_pass", "ig_signup_auto", "ig_username", "ig_password",
+];
+
+const backendClearState = async () => {
+  try { await chrome.storage.local.remove(BACKEND_STATE_KEYS); } catch (e) {}
+};
+
+const backendWipeTabs = async (opts = {}) => {
+  try {
+    const tabs = await chrome.tabs.query({
+      url: [
+        "https://www.instagram.com/*",
+        "https://instagram.com/*",
+        "https://accountscenter.instagram.com/*",
+      ],
+    });
+    await Promise.all((tabs || []).map((tab) =>
+      chrome.tabs.sendMessage(tab.id, {
+        action: "backendWipe",
+        keepCookies: !!opts.keepCookies,
+      }).catch(() => {})
+    ));
+  } catch (e) {}
+};
+
+const backendClearSiteData = async (opts = {}) => {
+  try {
+    await chrome.browsingData.remove(
+      {
+        origins: [
+          "https://www.instagram.com",
+          "https://instagram.com",
+          "https://accountscenter.instagram.com",
+        ],
+      },
+      {
+        cookies: !opts.keepCookies,
+        fileSystems: true,
+        indexedDB: true,
+        localStorage: true,
+        webSQL: true,
+      }
+    );
+    pushLog(
+      opts.keepCookies
+        ? "cleared Instagram site storage (cookies and render cache kept)"
+        : "cleared Instagram cookies and site storage (render cache kept)"
+    );
+  } catch (e) {
+    pushLog("browsingData clear failed: " + (e.message || e));
+  }
+};
+
+const backendClearCookies = async () => {
+  const seen = new Set();
+  for (const url of [
+    "https://www.instagram.com/",
+    "https://instagram.com/",
+    "https://accountscenter.instagram.com/",
+  ]) {
+    let cookies = [];
+    try { cookies = await chrome.cookies.getAll({ url }); } catch (e) { cookies = []; }
+    for (const cookie of cookies || []) {
+      const host = String(cookie.domain || "").replace(/^\./, "");
+      const key = host + "|" + cookie.path + "|" + cookie.name;
+      if (!host || seen.has(key)) continue;
+      seen.add(key);
+      try {
+        await chrome.cookies.remove({
+          url: `https://${host}${cookie.path || "/"}`,
+          name: cookie.name,
+        });
+      } catch (e) {}
+    }
+  }
+};
+
+const backendStopSession = async (cfg) => {
+  if (!cfg || !cfg.sessionId) return null;
+  try {
+    return await backendFetch(cfg.url, cfg.key, `/api/v1/sessions/${cfg.sessionId}/stop`, {
+      method: "POST",
+      timeout: 20000,
+    });
+  } catch (e) {
+    return null;
+  }
+};
+
+const backendForce = async (opts = {}) => {
+  const cfg = await backendConfig();
+  let reply = "";
+  let error = "";
+  if (cfg.sessionId) {
+    const returned = await backendCancelBotFlow(cfg, cfg.sessionId, 8000);
+    reply = returned.reply;
+    error = returned.error;
+    await backendStopSession(cfg);
+  }
+  await backendWipeTabs(opts);
+  if (!opts.keepCookies) await backendClearCookies();
+  await backendClearSiteData(opts);
+  await backendClearState();
+  const result = {
+    ok: true,
+    forced: true,
+    completed: false,
+    status: "forced",
+    message: reply || "Sent ❌ Cancel to the bot.",
+    error,
+    at: Date.now(),
+  };
+  try {
+    await chrome.storage.local.set({
+      ig_backend_last: result,
+      ig_backend_probe: { ok: true, command: BACKEND_FORCE_COMMANDS[0], reply, at: Date.now() },
+    });
+  } catch (e) {}
+  chrome.runtime.sendMessage({ action: "ig.backend.updated", state: result }).catch(() => {});
+  const tabs = await chrome.tabs.query({
+    url: [
+      "https://www.instagram.com/*",
+      "https://instagram.com/*",
+      "https://accountscenter.instagram.com/*",
+    ],
+  }).catch(() => []);
+  for (const tab of tabs || []) {
+    if (!tab.id) continue;
+    await chrome.tabs.sendMessage(tab.id, {
+      action: "backendForceStop",
+      keepCookies: !!opts.keepCookies,
+    }).catch(() => {});
+  }
+  return result;
+};
+
+const backendResetForRetry = async () => {
+  const cfg = await backendConfig();
+  if (cfg.sessionId) {
+    await backendCancelBotFlow(cfg, cfg.sessionId, 5000);
+  }
+  await backendStopSession(cfg);
+  await backendWipeTabs();
+  await backendClearCookies();
+  await backendClearSiteData();
+  await backendClearState();
+};
+
+const INSTAGRAM_SIGNUP = "https://www.instagram.com/accounts/signup/email/";
+
+const ensureInstagramTab = async () => {
+  const tabs = await chrome.tabs.query({ url: "https://www.instagram.com/*" });
+  let tab = (tabs || []).find((item) => item.id) || null;
+  if (!tab) {
+    tab = await chrome.tabs.create({ url: INSTAGRAM_SIGNUP, active: true });
+  } else {
+    // Open the signup email page directly so a cleared tab cannot stop on the
+    // Instagram main page.
+    try {
+      tab = await chrome.tabs.update(tab.id, { url: INSTAGRAM_SIGNUP, active: true });
+    } catch (e) {
+      tab = await chrome.tabs.create({ url: INSTAGRAM_SIGNUP, active: true });
+    }
+  }
+  if (!tab || !tab.id) throw new Error("Could not open an Instagram tab");
+  return tab;
+};
+
+const sendBackendCreate = async (tabId, account, restarts = 0) => {
+  let last = "";
+  for (let i = 0; i < 80; i++) {
+    try {
+      const response = await chrome.tabs.sendMessage(tabId, { action: "backendCreate", account, restarts });
+      if (response && response.ok) return response;
+      last = (response && response.error) || "";
+    } catch (e) {
+      last = e.message || String(e);
+    }
+    await sleep(500);
+  }
+  throw new Error("Instagram tab is not ready: " + (last || "no content script"));
+};
+
+const backendPresetOnce = async (restarts = 0) => {
+  const cfg = await backendConfig();
+  if (!cfg.key) throw new Error("Backend X-Key is not configured.");
+  const session = await backendFetch(cfg.url, cfg.key, "/api/v1/sessions", {
+    method: "POST",
+    body: { label: "ig-extension" },
+    timeout: 45000,
+  });
+  const sessionId = session && session.session_id;
+  if (!sessionId) throw new Error("Backend returned no session id");
+  await chrome.storage.local.set({
+    ig_backend_session: sessionId,
+    ig_backend_cursor: 0,
+    ig_backend_assist: false,
+  });
+  pushLog("backend preset: session " + sessionId);
+
+  const nav = await backendFlow(cfg, sessionId, BACKEND_NAV_STEPS);
+  await backendSetCursor((nav && nav.next_cursor) || 0);
+  const account = backendAccountFromFlow(nav) || await backendFindAccount(cfg, sessionId, 90000);
+  if (!account || !account.email || !account.username) {
+    throw new Error("Bot did not send account details (First name/Login/Password/Email)");
+  }
+
+  await chrome.storage.local.set({
+    ig_backend_assist: true,
+    ig_backend_account: account,
+    ig_signup_email: account.email,
+    ig_signup_name: account.fullName,
+    ig_signup_user: account.username,
+    ig_signup_pass: account.password,
+    ig_signup_auto: false,
+  });
+
+  const tab = await ensureInstagramTab();
+  try {
+    await sendBackendCreate(tab.id, account, restarts);
+  } catch (e) {
+    await chrome.storage.local.set({ ig_backend_assist: false });
+    throw e;
+  }
+
+  const result = {
+    ok: true,
+    started: true,
+    completed: false,
+    sessionId,
+    account,
+    status: "started",
+    at: Date.now(),
+  };
+  await chrome.storage.local.set({ ig_backend_last: result });
+  chrome.runtime.sendMessage({ action: "ig.backend.updated", state: result }).catch(() => {});
+  return result;
+};
+
+const backendPreset = async (opts = {}) => {
+  let last = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      return await backendPresetOnce(opts.restarts || 0);
+    } catch (e) {
+      last = e;
+      const msg = e && (e.message || String(e)) || "unknown";
+      const busy = backendBusyText(msg);
+      const known = busy ||
+        /Bot did not send account details|Instagram tab is not ready|Backend returned no session id/i.test(msg);
+      pushLog("backend preset attempt " + attempt + " failed: " + msg);
+      if (busy) {
+        const cfg = await backendConfig();
+        if (cfg.sessionId) {
+          await backendCancelBotFlow(cfg, cfg.sessionId, 5000);
+          await backendStopSession(cfg);
+        }
+      } else if (!known) {
+        pushLog("backend preset: unknown error — clearing session, cookies and state");
+        await backendResetForRetry();
+      } else {
+        await backendStopSession(await backendConfig());
+      }
+      await sleep(1500);
+    }
+  }
+  throw last;
+};
+
+const backendRestart = async (reason, opts = {}) => {
+  const stored = await chrome.storage.local.get(["ig_backend_restarts"]).catch(() => ({}));
+  const count = Number(stored.ig_backend_restarts) || 0;
+  if (count >= 3) throw new Error("Backend restart limit reached (3)");
+  pushLog("backend restart " + (count + 1) + "/3: " + (reason || "unknown error"));
+  await backendForce(opts);
+  await sleep(700);
+  await chrome.storage.local.set({ ig_backend_restarts: count + 1 });
+  const result = await backendPreset({ restarts: count + 1 });
+  return { ...result, restarted: true, restarts: count + 1, reason: reason || "" };
+};
+
+const backendDetachTabs = async () => {
+  try {
+    const tabs = await chrome.tabs.query({
+      url: [
+        "https://www.instagram.com/*",
+        "https://instagram.com/*",
+        "https://accountscenter.instagram.com/*",
+      ],
+    });
+    await Promise.all((tabs || []).map((tab) =>
+      chrome.tabs.sendMessage(tab.id, { action: "backendDetach" }).catch(() => {})
+    ));
+  } catch (e) {}
+};
+
+const backendNextAccount = async () => {
+  const stored = await chrome.storage.local.get(["ig_backend_loop"]).catch(() => ({}));
+  if (stored.ig_backend_loop === false) throw new Error("Backend loop is off");
+  const cfg = await backendConfig();
+  if (cfg.sessionId) {
+    // Return the bot to its menu before requesting the next account details.
+    await sleep(3000);
+    await backendCancelBotFlow(cfg, cfg.sessionId, 5000);
+    await backendStopSession(cfg);
+  }
+  await backendWipeTabs();
+  await backendClearCookies();
+  await backendClearSiteData();
+  await backendClearState();
+  await backendDetachTabs();
+  await chrome.storage.local.set({ ig_backend_restarts: 0 });
+  await sleep(1500);
+  const result = await backendPreset({ restarts: 0 });
+  return { ...result, looped: true, at: Date.now() };
+};
+
+const backendStop = async () => {
+  const cfg = await backendConfig();
+  if (!cfg.key) throw new Error("Set the backend X-Key in the popup first.");
+  if (!cfg.sessionId) throw new Error("No backend session to stop.");
+  const data = await backendFetch(cfg.url, cfg.key, `/api/v1/sessions/${cfg.sessionId}/stop`, {
+    method: "POST",
+    timeout: 45000,
+  });
+  try { await chrome.storage.local.set({ ig_backend_assist: false }); } catch (e) {}
+  return { ok: true, sessionId: cfg.sessionId, message: (data && data.message) || "stopped" };
+};
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || !msg.action) return false;
+
+  /* ---------------- logging ---------------- */
+
+  if (msg.action === "log") {
+    pushLog(msg.msg);
+    chrome.runtime.sendMessage({ action: "log", msg: msg.msg }).catch(() => {});
+    sendResponse({ ok: true });
+    return true;
+  }
+
+  if (msg.action === "getLogs") {
+    sendResponse({ ok: true, logs });
+    return true;
+  }
+
+  /* ---------------- render backend preset ---------------- */
+
+  if (msg.action === "ig.backend.preset") {
+    (async () => {
+      try {
+        const cfg = await backendConfig();
+        if (cfg.sessionId) {
+          await backendCancelBestEffort(cfg, cfg.sessionId);
+          await backendStopSession(cfg);
+        }
+        await backendWipeTabs();
+        await backendClearCookies();
+        await backendClearSiteData();
+        await backendClearState();
+        await backendDetachTabs();
+        await chrome.storage.local.set({ ig_backend_restarts: 0 });
+        const result = await backendPreset();
+        await chrome.storage.local.set({ ig_backend_last: result });
+        chrome.runtime.sendMessage({ action: "ig.backend.updated", state: result }).catch(() => {});
+        sendResponse(result);
+      } catch (e) {
+        const result = { ok: false, error: e.message || String(e), at: Date.now() };
+        await chrome.storage.local.set({ ig_backend_last: result });
+        chrome.runtime.sendMessage({ action: "ig.backend.updated", state: result }).catch(() => {});
+        sendResponse(result);
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "ig.backend.loop") {
+    (async () => {
+      try {
+        const result = await backendNextAccount();
+        await chrome.storage.local.set({ ig_backend_last: result });
+        chrome.runtime.sendMessage({ action: "ig.backend.updated", state: result }).catch(() => {});
+        sendResponse(result);
+      } catch (e) {
+        const result = { ok: false, error: e.message || String(e), at: Date.now() };
+        await chrome.storage.local.set({ ig_backend_last: result });
+        chrome.runtime.sendMessage({ action: "ig.backend.updated", state: result }).catch(() => {});
+        sendResponse(result);
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "ig.backend.emailCode") {
+    (async () => {
+      try {
+        const cfg = await backendConfig();
+        if (!cfg.sessionId) throw new Error("No backend session");
+        const started = Date.now();
+        const flow = await backendClickWhenReady(cfg, cfg.sessionId, "Get code", 45, 45000);
+        let code = backendFlowCode(flow, 6);
+        if (!code) {
+          const left = Math.max(1000, 90000 - (Date.now() - started));
+          code = await backendPollCode(cfg, cfg.sessionId, 6, left);
+        }
+        sendResponse(code ? { ok: true, code } : { ok: false, error: "No email code from the bot" });
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message || String(e) });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "ig.backend.extraEmailCode") {
+    (async () => {
+      try {
+        const cfg = await backendConfig();
+        if (!cfg.sessionId) throw new Error("No backend session");
+        // Wait up to 90 seconds for the extra 2FA email code.
+        const started = Date.now();
+        const flow = await backendClickWhenReady(cfg, cfg.sessionId, "Get extra email code", 45, 45000);
+        const step = flow && flow.steps && flow.steps[0];
+        if (!flow || (step && step.status === "skipped")) {
+          sendResponse({ ok: false, skipped: true });
+          return;
+        }
+        let code = backendFlowCode(flow, 8);
+        if (!code) {
+          const left = Math.max(1000, 90000 - (Date.now() - started));
+          code = await backendPollCode(cfg, cfg.sessionId, 8, left);
+        }
+        sendResponse(code ? { ok: true, code } : { ok: false, error: "No extra email code from the bot" });
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message || String(e) });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "ig.backend.totpCode") {
+    (async () => {
+      try {
+        const cfg = await backendConfig();
+        if (!cfg.sessionId) throw new Error("No backend session");
+        const secret = String(msg.secret || "").replace(/\s+/g, "");
+        const raw = secret || cfg.twofa;
+        const text = raw.match(/.{1,4}/g).join(" ");
+        await backendFetch(cfg.url, cfg.key, `/api/v1/sessions/${cfg.sessionId}/messages`, {
+          method: "POST",
+          body: { text },
+          timeout: 45000,
+        });
+        const code = await backendPollCode(cfg, cfg.sessionId, 6, 90000);
+        sendResponse(code ? { ok: true, code } : { ok: false, error: "No one-time 2FA code from the bot" });
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message || String(e) });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "ig.backend.confirm") {
+    (async () => {
+      try {
+        const cfg = await backendConfig();
+        if (!cfg.sessionId) throw new Error("No backend session");
+        const result = await backendConfirmRegistration(cfg, cfg.sessionId);
+        sendResponse(result);
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message || String(e) });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "ig.backend.stop") {
+    (async () => {
+      try {
+        const result = await backendStop();
+        sendResponse(result);
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message || String(e) });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "ig.backend.force") {
+    (async () => {
+      try {
+        const result = await backendForce();
+        sendResponse(result);
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message || String(e) });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "ig.backend.cancel" || msg.action === "ig.backend.balance") {
+    (async () => {
+      const command = msg.action === "ig.backend.cancel" ? "/cancel" : "/balance";
+      try {
+        const cfg = await backendConfig();
+        if (!cfg.sessionId) throw new Error("No backend session");
+        const reply = await backendCommand(cfg, cfg.sessionId, command, 12000);
+        const result = { ok: true, command, reply: reply || "", at: Date.now() };
+        await chrome.storage.local.set({ ig_backend_probe: result });
+        chrome.runtime.sendMessage({ action: "ig.backend.probe", probe: result }).catch(() => {});
+        sendResponse(result);
+      } catch (e) {
+        const result = { ok: false, command, error: e.message || String(e), at: Date.now() };
+        try { await chrome.storage.local.set({ ig_backend_probe: result }); } catch (err) {}
+        chrome.runtime.sendMessage({ action: "ig.backend.probe", probe: result }).catch(() => {});
+        sendResponse(result);
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "ig.backend.probe") {
+    (async () => {
+      try {
+        const cfg = await backendConfig();
+        if (!cfg.sessionId) throw new Error("No backend session");
+        const probe = await backendProbe(cfg, cfg.sessionId, { timeout: 6000 });
+        sendResponse({ ok: true, probe });
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message || String(e) });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "ig.backend.restart") {
+    (async () => {
+      try {
+        const result = await backendRestart(msg.reason || "unknown error", {
+          keepCookies: !!msg.keepCookies,
+        });
+        sendResponse(result);
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message || String(e) });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "ig.backend.health") {
+    (async () => {
+      try {
+        const cfg = await backendConfig();
+        const data = await backendFetch(cfg.url, "", "/health", { timeout: 30000 });
+        sendResponse({ ok: true, health: data });
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message || String(e) });
+      }
+    })();
+    return true;
+  }
+
+  /* ---------------- cookies ---------------- */
+
+  if (msg.action === "ig.getCookies") {
+    chrome.cookies
+      .getAll({ domain: ".instagram.com" })
+      .then((cookies) => sendResponse({ ok: true, cookies }))
+      .catch((e) => sendResponse({ ok: false, error: e.message }));
+    return true;
+  }
+
+  if (msg.action === "ig.clearCookies") {
+    backendClearCookies()
+      .then(() => sendResponse({ ok: true }))
+      .catch((e) => sendResponse({ ok: false, error: e.message }));
+    return true;
+  }
+
+  /* ---------------- mail layer ---------------- */
+
+  if (msg.action === "ig.mail.providers") {
+    sendResponse({
+      ok: true,
+      default: DEFAULT_PROVIDER,
+      providers: Object.values(MAIL_PROVIDERS).map((p) => ({
+        id: p.id, label: p.label, short: p.short, auto: p.auto, kind: p.kind,
+      })),
+    });
+    return true;
+  }
+
+  if (msg.action === "ig.mail.state") {
+    (async () => {
+      try {
+        const provider = await getProviderId();
+        const box = await getBox();
+        const r = await chrome.storage.local.get([MK.inbox]);
+        sendResponse({
+          ok: true,
+          provider,
+          auto: !!(MAIL_PROVIDERS[provider] && MAIL_PROVIDERS[provider].auto),
+          email: (box && box.email) || "",
+          inbox: r[MK.inbox] || null,
+        });
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "ig.mail.provider.set") {
+    (async () => {
+      try {
+        const id = MAIL_PROVIDERS[msg.provider] ? msg.provider : DEFAULT_PROVIDER;
+        await chrome.storage.local.set({ [MK.provider]: id });
+        sendResponse({ ok: true, provider: id, auto: MAIL_PROVIDERS[id].auto });
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "ig.mail.warm") {
+    (async () => {
+      try {
+        const provider = await getProviderId();
+        if (provider === "instatempmail") {
+          try {
+            await istPage();
+          } catch (e) {
+            await ensureMailTab();
+          }
+        }
+        sendResponse({ ok: true });
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "ig.mail.box.new") {
+    (async () => {
+      try {
+        const provider = await getProviderId();
+        if (provider === "custom") {
+          sendResponse({ ok: false, error: "custom provider — type your own email" });
+          return;
+        }
+        if (provider === "instatempmail") {
+          let resp = null;
+          try {
+            resp = await istNew();
+            pushLog("instatempmail api: new address " + resp.email);
+          } catch (e) {
+            pushLog("instatempmail api create failed (" + e.message + ") — falling back to the inbox tab");
+            resp = await readInstaTab({ fresh: true });
+          }
+          if (!resp.ok || !resp.email) {
+            sendResponse({ ok: false, error: resp.error || "no address yet" });
+            return;
+          }
+          await saveBox({ provider, email: resp.email });
+          await mergeInbox({
+            provider,
+            email: resp.email,
+            messages: resp.messages || [],
+            codes: resp.codes || [],
+          });
+          sendResponse({ ok: true, email: resp.email, provider });
+          return;
+        }
+        if (provider === "tempmail") {
+          const email = await tempTfNew();
+          if (!email) throw new Error("temp.tf returned no address");
+          await saveBox({ provider, email });
+          await chrome.storage.local.set({
+            [MK.inbox]: { provider, email, codes: [], messages: [], updatedAt: Date.now() },
+          });
+          sendResponse({ ok: true, email, provider });
+          return;
+        }
+        const box = await saveBox({ provider, ...(await mailTmNew()) });
+        await chrome.storage.local.set({
+          [MK.inbox]: { provider, email: box.email, codes: [], messages: [], updatedAt: Date.now() },
+        });
+        sendResponse({ ok: true, email: box.email, password: box.password, provider });
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "ig.mail.inbox.read") {
+    (async () => {
+      try {
+        sendResponse(await readInbox());
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message, codes: [] });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "ig.mail.code") {
+    (async () => {
+      try {
+        const state = await readInbox();
+        const codes = Array.isArray(state.codes) ? state.codes : [];
+        sendResponse({ ok: true, code: codes.length ? codes[0].code : "", email: state.email || "", codes });
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message, code: "" });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "ig.mail.inbox.open") {
+    (async () => {
+      try {
+        const provider = await getProviderId();
+        if (provider === "instatempmail") {
+          const tab = await ensureMailTab();
+          await chrome.tabs.update(tab.id, { active: true });
+          sendResponse({ ok: true });
+          return;
+        }
+        const urls = { tempmail: "https://temp.tf/", mailtm: "https://mail.tm/", custom: "" };
+        const url = urls[provider];
+        if (!url) { sendResponse({ ok: false, error: "nothing to open" }); return; }
+        await chrome.tabs.create({ url });
+        sendResponse({ ok: true });
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "ig.mail.push") {
+    (async () => {
+      try {
+        const provider = await getProviderId();
+        if (provider !== "instatempmail") { sendResponse({ ok: true }); return; }
+        const state = await mergeInbox({
+          provider,
+          email: msg.email,
+          messages: msg.messages || [],
+          codes: msg.codes || [],
+        });
+        if (msg.email) await saveBox({ provider, email: msg.email });
+        chrome.runtime.sendMessage({ action: "ig.mail.updated", state }).catch(() => {});
+        sendResponse({ ok: true, state });
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message });
+      }
+    })();
+    return true;
+  }
+
+  /* legacy temp.tf endpoints kept for compatibility */
+
+  if (msg.action === "ig.tempEmail") {
+    tempTfNew()
+      .then((email) => sendResponse({ ok: !!email, email: email || "" }))
+      .catch((e) => sendResponse({ ok: false, error: e.message }));
+    return true;
+  }
+
+  if (msg.action === "ig.tempCheck") {
+    tempTfInbox(msg.email)
+      .then((items) => {
+        const text = items.map((m) => [m.from, m.subject, m.text].filter(Boolean).join("\n")).join("\n---\n");
+        sendResponse({ ok: true, count: items.length, text });
+      })
+      .catch((e) => sendResponse({ ok: false, error: e.message }));
+    return true;
+  }
+
+  /* ---------------- downloads ---------------- */
+
+  if (msg.action === "ig.download") {
+    try {
+      const url =
+        "data:application/json;charset=utf-8," + encodeURIComponent(msg.text || "{}");
+      chrome.downloads
+        .download({ url, filename: msg.filename || "account.json", saveAs: false })
+        .then((id) => sendResponse({ ok: true, id }))
+        .catch((e) => sendResponse({ ok: false, error: e.message }));
+    } catch (e) {
+      sendResponse({ ok: false, error: e.message });
+    }
+    return true;
+  }
+
+  /* ---------------- popup ---------------- */
+
+  if (msg.action === "ig.openPopup") {
+    try {
+      if (chrome.action && chrome.action.openPopup) {
+        chrome.action
+          .openPopup()
+          .then(() => sendResponse({ ok: true }))
+          .catch((e) => sendResponse({ ok: false, error: e.message }));
+      } else {
+        sendResponse({ ok: false, error: "openPopup unsupported" });
+      }
+    } catch (e) {
+      sendResponse({ ok: false, error: e.message });
+    }
+    return true;
+  }
+
+  /* ---------------- tab relay ---------------- */
+
+  return false;
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  chrome.storage.local.get([MK.tab]).then((r) => {
+    if (r[MK.tab] === tabId) chrome.storage.local.remove([MK.tab]);
+  }).catch(() => {});
+});
+
+chrome.action.onClicked.addListener((tab) => {
+  if (!tab || !tab.id) return;
+  chrome.tabs.sendMessage(tab.id, { action: "status" }).catch(() => {});
+});
