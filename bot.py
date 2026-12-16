@@ -488,6 +488,16 @@ async def run_webhook(application: Application) -> None:
                 if browser.page and not browser.page.is_closed()
                 else None
             ),
+            "submit_probe": (
+                await browser.page.evaluate(
+                    """() => Array.from(document.querySelectorAll('button,[role="button"],input[type="submit"],div,span,a')).filter((el) => ((el.innerText || el.value || '').trim().toLowerCase() === 'submit')).slice(0, 10).map((el) => {
+                        const r = el.getBoundingClientRect();
+                        return {tag: el.tagName, role: el.getAttribute('role') || '', type: el.type || '', disabled: !!el.disabled, ariaDisabled: el.getAttribute('aria-disabled'), text: (el.innerText || el.value || '').trim(), x: r.x, y: r.y, w: r.width, h: r.height};
+                    })"""
+                )
+                if browser.page and not browser.page.is_closed()
+                else None
+            ),
             "name_probe": (
                 await browser.page.evaluate(
                     """() => Array.from(document.querySelectorAll('textarea,[contenteditable],[role="textbox"],[aria-label*="name" i],[placeholder*="name" i]')).map((el) => ({
