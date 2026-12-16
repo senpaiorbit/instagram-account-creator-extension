@@ -94,6 +94,8 @@
       }
     });
 
+  const setWindowMode = (desktop) => bg("ig.window.resize", { desktop: !!desktop });
+
   /* ------------------------------------------------------------------ *
    *  authenticator 2FA (TOTP)
    * ------------------------------------------------------------------ */
@@ -1000,12 +1002,14 @@
           await persistCreate({ postSignup: false });
           UI && UI.status("2FA setup stopped — finish it on the page.", "err");
         }
+        await setWindowMode(false);
         return false;
       }
       await setTwoFaSetupState(false);
       await persistCreate({ active: false, running: false, done: true, postSignup: false });
       const file = await downloadAccountJson("2fa enabled");
       UI && UI.status("✅ 2FA on" + (file ? " · saved " + file : ""), "ok");
+      await setWindowMode(false);
 
       // 2FA can finish after a reload on the Accounts Center page, where the
       // signup loop is no longer running. Start the next account from here too.
@@ -1262,6 +1266,7 @@
     email: "",
     mobile: "",
     useMobile: false,
+    desktopMode: true,
     fullName: "Alex Morgan",
     username: "",
     password: "",
@@ -1735,6 +1740,7 @@
       email: CREATE.email,
       mobile: CREATE.mobile,
       useMobile: CREATE.useMobile,
+      desktopMode: CREATE.desktopMode,
       username: CREATE.username,
       password: CREATE.password,
       fullName: CREATE.fullName,
@@ -2070,6 +2076,7 @@
   };
 
   const runCreateAccountInner = async () => {
+    if (CREATE.desktopMode) await setWindowMode(true);
     const prev = await getCreateState();
     if (prev && prev.finishedAt) {
       if (!(await waitCooldown(prev.finishedAt, "the next signup"))) return;
@@ -2114,6 +2121,7 @@
             (twoFaPrompt ? " · 2FA setup stopped" : ""),
           twoFaPrompt ? "warn" : "ok"
         );
+        await setWindowMode(false);
         if (!twoFaPrompt) confirmed = await confirmBackendTask();
       } else {
         log("account created with 2FA: " + (CREATE.username || CREATE.email));
@@ -2131,6 +2139,7 @@
       }
     } else {
       await persistCreate({ active: false, running: false });
+      await setWindowMode(false);
       UI && UI.status("Create account stopped — check the page.", "err");
     }
   };
@@ -2177,6 +2186,7 @@
       email: st.email || "",
       mobile: st.mobile || "",
       useMobile: !!st.useMobile,
+      desktopMode: st.desktopMode !== false,
       fullName: st.fullName || "Alex Morgan",
       username: st.username || "",
       password: st.password || "",
@@ -2682,6 +2692,9 @@
       <button class="item danger" id="btn-stop" type="button">
         <span class="ico">⏹</span><span class="lbl">Stop create</span>
       </button>
+      <button class="item" id="btn-desktop" type="button">
+        <span class="ico">🖥️</span><span class="lbl">Desktop mode</span><span class="tag" id="tag-desktop">ON</span>
+      </button>
       <div class="divider"></div>
       <div class="sec">
         <div class="seclabel">Backend preset <span class="pill off" id="backend-pill">idle</span></div>
@@ -3011,15 +3024,36 @@
       });
     };
 
+    const renderDesktopMode = async () => {
+      const r = await chrome.storage.local.get(["ig_desktop_mode"]).catch(() => ({}));
+      const on = r.ig_desktop_mode !== false;
+      const btn = byId("btn-desktop");
+      const tag = byId("tag-desktop");
+      if (btn) btn.className = "item " + (on ? "on" : "off");
+      if (tag) tag.textContent = on ? "ON" : "OFF";
+      CREATE.desktopMode = on;
+    };
+
+    on("btn-desktop", async () => {
+      const r = await chrome.storage.local.get(["ig_desktop_mode"]).catch(() => ({}));
+      const next = r.ig_desktop_mode === false;
+      await chrome.storage.local.set({ ig_desktop_mode: next });
+      CREATE.desktopMode = next;
+      await setWindowMode(next);
+      await renderDesktopMode();
+      toast(next ? "Desktop mode on for signup." : "Mobile window mode on.", "warn");
+    });
+
     on("btn-create", async () => {
       BACKEND.active = false;
       try { await chrome.storage.local.set({ ig_backend_assist: false }); } catch (e) {}
-      const r = await chrome.storage.local.get(["ig_signup_email", "ig_signup_mobile", "ig_signup_use_mobile", "ig_signup_name", "ig_signup_user", "ig_signup_pass", "ig_signup_auto"]);
+      const r = await chrome.storage.local.get(["ig_signup_email", "ig_signup_mobile", "ig_signup_use_mobile", "ig_desktop_mode", "ig_signup_name", "ig_signup_user", "ig_signup_pass", "ig_signup_auto"]);
       await Mail.init();
       await TwoFA.init();
       CREATE.email = (r.ig_signup_email || "").trim();
       CREATE.mobile = String(r.ig_signup_mobile || "").replace(/\D/g, "");
       CREATE.useMobile = !!r.ig_signup_use_mobile && !!CREATE.mobile;
+      CREATE.desktopMode = r.ig_desktop_mode !== false;
       CREATE.fullName = (r.ig_signup_name || "Alex Morgan").trim();
       CREATE.username = (r.ig_signup_user || "").trim();
       CREATE.password = (r.ig_signup_pass || "").trim() || randomPassword();
@@ -3050,11 +3084,13 @@
         email: CREATE.email,
         mobile: CREATE.mobile,
         useMobile: CREATE.useMobile,
+        desktopMode: CREATE.desktopMode,
         fullName: CREATE.fullName,
         username: CREATE.username,
         password: CREATE.password,
         autoEmail: CREATE.autoEmail,
       });
+      await setWindowMode(CREATE.desktopMode);
       toast("Creating " + signupValue() + "…", "ok");
       runCreateAccount();
     });
@@ -3064,6 +3100,7 @@
       BACKEND.active = false;
       try { await chrome.storage.local.set({ ig_backend_assist: false }); } catch (e) {}
       await persistCreate({ active: false, running: false, paused: false, postSignup: false });
+      await setWindowMode(false);
       toast("Create stopped.", "warn");
     });
 
@@ -3095,6 +3132,7 @@
         if (area === "local" && (changes.ig_backend_last || changes.ig_backend_probe || changes.ig_backend_loop)) {
           renderBackend();
         }
+        if (area === "local" && changes.ig_desktop_mode) renderDesktopMode();
       });
     } catch (e) {}
 
@@ -3274,6 +3312,7 @@
 
     renderStatus();
     renderMail();
+    renderDesktopMode();
     setInterval(() => { if (open) renderTotp(); }, 1000);
     log("mod menu injected (shadow DOM)");
   };
@@ -3334,6 +3373,8 @@
         CREATE.email = String(account.email || "").trim();
         CREATE.mobile = "";
         CREATE.useMobile = false;
+        const dm = await chrome.storage.local.get(["ig_desktop_mode"]);
+        CREATE.desktopMode = dm.ig_desktop_mode !== false;
         CREATE.fullName = String(account.fullName || "Alex Morgan").trim();
         CREATE.username = String(account.username || "").trim();
         CREATE.password = String(account.password || "").trim() || randomPassword();
@@ -3375,6 +3416,7 @@
           postSignup: false,
           attempts: CREATE.attempts,
         });
+        await setWindowMode(CREATE.desktopMode);
         sendResponse({ ok: true, email: CREATE.email, username: CREATE.username });
         let waits = 0;
         const kick = () => {
@@ -3396,6 +3438,7 @@
         CREATE.email = (msg.email || "").trim();
         CREATE.mobile = String(msg.mobile || "").replace(/\D/g, "");
         CREATE.useMobile = !!msg.useMobile && !!CREATE.mobile;
+        CREATE.desktopMode = msg.desktopMode !== false;
         CREATE.fullName = (msg.fullName || "Alex Morgan").trim();
         CREATE.username = (msg.username || "").trim();
         CREATE.password = (msg.password || "").trim() || randomPassword();
@@ -3420,6 +3463,7 @@
           ig_signup_email: CREATE.email,
           ig_signup_mobile: CREATE.mobile,
           ig_signup_use_mobile: CREATE.useMobile,
+          ig_desktop_mode: CREATE.desktopMode,
           ig_signup_name: CREATE.fullName,
           ig_signup_user: CREATE.username,
           ig_signup_pass: CREATE.password,
@@ -3431,6 +3475,7 @@
           email: CREATE.email,
           mobile: CREATE.mobile,
           useMobile: CREATE.useMobile,
+          desktopMode: CREATE.desktopMode,
           fullName: CREATE.fullName,
           username: CREATE.username,
           password: CREATE.password,
@@ -3439,6 +3484,7 @@
           agreed: false,
           postSignup: false,
         });
+        await setWindowMode(CREATE.desktopMode);
         sendResponse({ ok: true, email: CREATE.email, mobile: CREATE.mobile, username: CREATE.username });
         runCreateAccount();
       })();

@@ -1776,6 +1776,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  /* ---------------- window size ---------------- */
+
+  if (msg.action === "ig.window.resize") {
+    const windowId = sender && sender.tab && sender.tab.windowId;
+    if (!windowId) {
+      sendResponse({ ok: false, error: "no window for sender" });
+      return true;
+    }
+    const size = msg.desktop
+      ? { width: 1440, height: 950 }
+      : { width: 480, height: 900 };
+    chrome.windows.update(windowId, { ...size, state: "normal", focused: true })
+      .then((win) => sendResponse({ ok: true, width: win.width, height: win.height }))
+      .catch((e) => sendResponse({ ok: false, error: e.message }));
+    return true;
+  }
+
   /* ---------------- popup ---------------- */
 
   if (msg.action === "ig.openPopup") {

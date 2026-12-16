@@ -57,7 +57,7 @@ alternate buttons, 2FA fallback and the verification-wall retry).
 1. Open `https://www.instagram.com/` in a tab.
 2. Click the extension icon → **Create** tab.
 3. Set the signup email, or enter a mobile number with the country code and no `+` (example `22898671602`), then tick **Sign up with the mobile number**.
-4. Choose **Desktop mode** for a wide window and Instagram's desktop web app, or uncheck it for a narrow window.
+4. Choose **Desktop mode** for a wide window during signup. It returns to the mobile-sized window after 2FA setup finishes.
 5. Set the name, optional username/password, retries and wall mode.
 6. Press **Create account now** (or **➕ Create account** in the floating menu).
 
@@ -78,6 +78,7 @@ break it. It opens with one tap and stays open while its buttons are used.
 |------|--------|
 | **➕ Create account** | Run the real Instagram signup |
 | **⏹ Stop create** | Stop the current signup or cooldown |
+| **🖥️ Desktop mode** | Toggle the wide signup window; returns to mobile after 2FA |
 | **Mail service** | Pick the verification inbox (automatic or custom) |
 | **2FA** | Live code, **Auto setup**, **Capture**, **Save JSON**, **Copy code**, **Copy key** |
 | **📊 Status** | Create/2FA state, verification wall, email and username |

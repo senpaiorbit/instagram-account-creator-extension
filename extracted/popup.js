@@ -720,6 +720,7 @@ $("createBtn").addEventListener("click", async () => {
     email,
     mobile,
     useMobile,
+    desktopMode: $("suDesktop").checked,
     fullName: $("suName").value.trim() || "Alex Morgan",
     username: $("suUser").value.trim(),
     password: $("suPass").value.trim(),
