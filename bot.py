@@ -401,6 +401,10 @@ async def extension_preset() -> dict:
     global backend_account, ext_session_id, ext_cursor
     ext_session_id = ""
     ext_cursor = 0
+    try:
+        await extension_command("❌ Cancel", timeout=15)
+    except Exception as exc:
+        ext_last = {"command": "❌ Cancel", "error": str(exc), "at": time.time()}
     data = await _extension_flow(
         [
             {"action": "click", "label": "Tasks", "wait_seconds": 10, "optional": True},
