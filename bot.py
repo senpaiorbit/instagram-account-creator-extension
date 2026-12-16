@@ -474,6 +474,28 @@ async def run_webhook(application: Application) -> None:
             ]
         except Exception:
             pass
+        try:
+            from playwright._impl._driver import compute_driver_executable, get_driver_env
+
+            node_path, cli_path = compute_driver_executable()
+            for name, argv in (
+                ("node", [node_path, "--version"]),
+                ("driver", [node_path, cli_path, "--version"]),
+            ):
+                proc = subprocess.run(
+                    argv,
+                    env=get_driver_env(),
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                result[f"{name}_returncode"] = proc.returncode
+                result[f"{name}_stdout"] = proc.stdout[-1000:]
+                result[f"{name}_stderr"] = proc.stderr[-2000:]
+            ldd = subprocess.run(["ldd", node_path], capture_output=True, text=True, timeout=30)
+            result["node_ldd"] = (ldd.stdout + ldd.stderr)[-2000:]
+        except Exception:
+            result["driver_check_error"] = traceback.format_exc()
         probe = Browser()
         try:
             page = await probe.new_session()
