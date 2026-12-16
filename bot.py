@@ -350,7 +350,13 @@ async def create_one(chat_id: int, context: ContextTypes.DEFAULT_TYPE, notify) -
             raise
         except Exception as exc:
             last_error = exc
-            last_job = {"status": "failed", "error": str(exc), "account": None, "finished": time.time()}
+            last_job = {
+                "status": "failed",
+                "error": str(exc),
+                "traceback": traceback.format_exc(),
+                "account": None,
+                "finished": time.time(),
+            }
             if is_connection_error(exc) and connection_attempt < 2:
                 await notify(f"Browser connection lost; reconnecting ({connection_attempt + 1}/3)…")
                 try:
