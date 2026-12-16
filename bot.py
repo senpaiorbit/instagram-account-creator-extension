@@ -367,17 +367,10 @@ async def create_one(chat_id: int, context: ContextTypes.DEFAULT_TYPE, notify) -
             raise
         except Exception as exc:
             last_error = exc
-            page_text = ""
-            try:
-                if page and not page.is_closed():
-                    page_text = (await page.inner_text("body"))[:4000]
-            except Exception:
-                pass
             last_job = {
                 "status": "failed",
                 "error": str(exc),
                 "traceback": traceback.format_exc(),
-                "page_text": page_text,
                 "account": None,
                 "finished": time.time(),
             }
@@ -500,59 +493,6 @@ async def run_webhook(application: Application) -> None:
             "lightpanda_returncode": lightpanda_proc.poll() if lightpanda_proc else None,
             "browser_connected": bool(browser.browser and browser.browser.is_connected()),
             "page_url": browser.page.url if browser.page and not browser.page.is_closed() else None,
-            "page_text": (
-                (await browser.page.inner_text("body"))[:4000]
-                if browser.page and not browser.page.is_closed()
-                else None
-            ),
-            "locator_counts": (
-                {
-                    "inputs": await browser.page.locator("input").count(),
-                    "textareas": await browser.page.locator("textarea").count(),
-                    "full_name": await browser.page.get_by_label("Full name", exact=False).count(),
-                    "full_name_value": (
-                        await browser.page.get_by_label("Full name", exact=False).first.input_value()
-                        if await browser.page.get_by_label("Full name", exact=False).count()
-                        else ""
-                    ),
-                    "forms": await browser.page.locator("form").count(),
-                    "buttons": await browser.page.get_by_role("button").count(),
-                }
-                if browser.page and not browser.page.is_closed()
-                else None
-            ),
-            "submit_probe": (
-                await browser.page.evaluate(
-                    """() => Array.from(document.querySelectorAll('button,[role="button"],input[type="submit"],div,span,a')).filter((el) => ((el.innerText || el.value || '').trim().toLowerCase() === 'submit')).slice(0, 10).map((el) => {
-                        const r = el.getBoundingClientRect();
-                        return {tag: el.tagName, role: el.getAttribute('role') || '', type: el.type || '', disabled: !!el.disabled, ariaDisabled: el.getAttribute('aria-disabled'), text: (el.innerText || el.value || '').trim(), x: r.x, y: r.y, w: r.width, h: r.height};
-                    })"""
-                )
-                if browser.page and not browser.page.is_closed()
-                else None
-            ),
-            "name_probe": (
-                await browser.page.evaluate(
-                    """() => Array.from(document.querySelectorAll('textarea,[contenteditable],[role="textbox"],[aria-label*="name" i],[placeholder*="name" i]')).map((el) => ({
-                        tag: el.tagName, role: el.getAttribute('role') || '', aria: el.getAttribute('aria-label') || '',
-                        placeholder: el.getAttribute('placeholder') || '', editable: !!el.isContentEditable,
-                        text: (el.innerText || '').trim().slice(0, 80)
-                    })).slice(0, 40)"""
-                )
-                if browser.page and not browser.page.is_closed()
-                else None
-            ),
-            "form_values": (
-                await browser.page.evaluate(
-                    """() => Array.from(document.querySelectorAll('input,select,button')).map((el) => ({
-                        tag: el.tagName, type: el.type || '', name: el.name || '',
-                        aria: el.getAttribute('aria-label') || '', value: el.value || '',
-                        text: (el.innerText || '').trim().slice(0, 40), disabled: !!el.disabled
-                    })).slice(0, 80)"""
-                )
-                if browser.page and not browser.page.is_closed()
-                else None
-            ),
             "job_running": bool(job_task and not job_task.done()),
             "last_job": last_job,
             "loop_running": bool(loop_stop and not loop_stop.is_set()),
