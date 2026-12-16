@@ -44,6 +44,7 @@ EXT_BACKEND_TWOFA = os.environ.get("EXT_BACKEND_TWOFA", "rnd_jzIfJRf9nWnzP4sQ1pW
 EXT_BACKEND_CLIENT_ID = "ig-extension"
 ext_session_id = ""
 ext_cursor = 0
+ext_last: dict = {}
 
 
 def start_health_server() -> None:
@@ -435,16 +436,21 @@ async def backend_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         lines.append(f"Last error: {last_job['error'].splitlines()[0]}")
     if last_job.get("account"):
         lines.append(f"Last account: {last_job['account']}")
+    global ext_last
+    ext_last = {"command": "/backend", "lines": lines, "at": time.time()}
     await update.message.reply_text("\n".join(lines))
 
 
 async def balance_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await guard(update):
         return
+    global ext_last
     try:
         reply = await extension_command("/balance")
+        ext_last = {"command": "/balance", "reply": reply, "at": time.time()}
         await update.message.reply_text(f"Extension bot /balance:\n{reply or 'no reply'}")
     except Exception as exc:
+        ext_last = {"command": "/balance", "error": str(exc), "at": time.time()}
         await update.message.reply_text(f"Balance failed: {exc}")
 
 
@@ -656,6 +662,11 @@ async def run_webhook(application: Application) -> None:
             "job_running": bool(job_task and not job_task.done()),
             "last_job": last_job,
             "loop_running": bool(loop_stop and not loop_stop.is_set()),
+            "extension_backend": {
+                "url": EXT_BACKEND_URL,
+                "session": ext_session_id,
+                "last": ext_last,
+            },
             "render_service_id": os.environ.get("RENDER_SERVICE_ID"),
             "render_external_url": os.environ.get("RENDER_EXTERNAL_URL"),
         }
