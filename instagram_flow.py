@@ -174,6 +174,32 @@ class InstagramSignup:
             )
         )
 
+    async def submit_form(self) -> bool:
+        try:
+            return bool(
+                await self.page.evaluate(
+                    """() => {
+                        const nodes = Array.from(document.querySelectorAll('[role="button"], button, input[type="submit"]'))
+                            .filter((el) => ((el.innerText || el.value || '').trim().toLowerCase() === 'submit'));
+                        const el = nodes[nodes.length - 1];
+                        if (el) {
+                            el.scrollIntoView({block: 'center'});
+                            el.click();
+                            return true;
+                        }
+                        const form = document.querySelector('form');
+                        if (form) {
+                            if (form.requestSubmit) form.requestSubmit();
+                            else form.submit();
+                            return true;
+                        }
+                        return false;
+                    }"""
+                )
+            )
+        except Exception:
+            return False
+
     async def input_info(self, kind: str) -> dict:
         return await self.page.evaluate(
             """(kind) => {
@@ -319,13 +345,11 @@ class InstagramSignup:
                     pass
         self.initial_submitted = True
         clicked = await self.click("Submit", "Sign up", "Next", "Continue", exact=True)
-        if not clicked:
+        await self.submit_form()
+        try:
             await self.page.keyboard.press("Enter")
-        else:
-            try:
-                await self.page.keyboard.press("Enter")
-            except Exception:
-                pass
+        except Exception:
+            pass
         await asyncio.sleep(2.5)
         return True
 
@@ -408,6 +432,7 @@ class InstagramSignup:
                         await self.page.keyboard.type(self.account.username)
                     await asyncio.sleep(0.4)
                 await self.click("Submit", "Next", "Continue", exact=True)
+                await self.submit_form()
                 try:
                     await self.page.keyboard.press("Enter")
                 except Exception:
