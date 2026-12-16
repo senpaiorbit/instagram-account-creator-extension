@@ -408,19 +408,29 @@ async def extension_preset() -> dict:
             {"action": "click", "label": "Start", "wait_seconds": 30, "optional": True},
         ]
     )
-    blob = _flow_text(data)
+    def parse(blob: str) -> dict:
+        def pick(pattern: str) -> str:
+            match = re.search(pattern, blob, re.I)
+            return match.group(1).strip() if match else ""
 
-    def pick(pattern: str) -> str:
-        match = re.search(pattern, blob, re.I)
-        return match.group(1).strip() if match else ""
+        return {
+            "session": ext_session_id,
+            "name": pick(r"First name:\s*([^\n]+)"),
+            "username": pick(r"Login:\s*([^\s\n]+)"),
+            "password": pick(r"Password:\s*([^\s\n]+)"),
+            "email": pick(r"Email:\s*([^\s\n]+)"),
+        }
 
-    account = {
-        "session": ext_session_id,
-        "name": pick(r"First name:\s*([^\n]+)"),
-        "username": pick(r"Login:\s*([^\s\n]+)"),
-        "password": pick(r"Password:\s*([^\s\n]+)"),
-        "email": pick(r"Email:\s*([^\s\n]+)"),
-    }
+    account = parse(_flow_text(data))
+    deadline = time.monotonic() + 180
+    while not (account["email"] and account["username"]) and time.monotonic() < deadline:
+        await asyncio.sleep(3)
+        messages = await _extension_request(
+            "GET",
+            f"/api/v1/sessions/{ext_session_id}/messages?after=0&limit=50",
+            timeout=30,
+        )
+        account = parse(_flow_text(messages))
     if account["email"] and account["username"]:
         backend_account = account
     return account
