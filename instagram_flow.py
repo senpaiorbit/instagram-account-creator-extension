@@ -16,6 +16,7 @@ from typing import Awaitable, Callable
 import pyotp
 from playwright.async_api import Page
 
+from instatempmail import InstaTempMail
 from mailtm import MailTM, Mailbox
 
 SIGNUP_URL = "https://www.instagram.com/accounts/signup/email/"
@@ -98,6 +99,7 @@ class InstagramSignup:
     ) -> None:
         self.page = page
         self.mail = MailTM()
+        self.alt_mail = InstaTempMail()
         self.notify = notify or (lambda _: asyncio.sleep(0))
         self.max_retries = max(1, min(20, max_retries))
         self.account_dir = account_dir or Path("/tmp/instagram-accounts")
@@ -415,7 +417,12 @@ class InstagramSignup:
             self.initial_submitted = False
             self.account = Account(password=random_password(), username=random_username())
             try:
-                self.mailbox = await self.mail.new_mailbox()
+                try:
+                    self.mailbox = await self.mail.new_mailbox()
+                except Exception as exc:
+                    await self.log(f"mail.tm unavailable ({exc}); using instatempmail")
+                    self.mail = self.alt_mail
+                    self.mailbox = await self.mail.new_mailbox()
                 self.account.email = self.mailbox.email
                 await self.log(f"attempt {attempt}/{self.max_retries}: {self.account.email}")
                 await self._attempt()
