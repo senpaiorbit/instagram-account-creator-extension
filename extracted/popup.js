@@ -306,16 +306,22 @@ $("twofaSave").addEventListener("click", async () => {
 
 /* ---------------- page helpers ---------------- */
 
+const directSignupUrl = () => {
+  return $("suDesktop").checked
+    ? "https://www.instagram.com/accounts/emailsignup/"
+    : "https://www.instagram.com/accounts/signup/email/";
+};
+
 const ensureInstagramTab = async () => {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tab && tab.url && tab.url.includes("instagram.com")) return tab;
+  if (tab && tab.url && tab.url.includes("instagram.com") && !tab.url.includes("accountscenter.instagram.com")) return tab;
   const all = await chrome.tabs.query({ url: ["https://www.instagram.com/*", "https://instagram.com/*"] });
   if (all.length) {
     await chrome.tabs.update(all[0].id, { active: true });
     return all[0];
   }
-  const created = await chrome.tabs.create({ url: "https://www.instagram.com/" });
-  log("Opened a new instagram.com tab.");
+  const created = await chrome.tabs.create({ url: directSignupUrl() });
+  log("Opened the signup page directly: " + directSignupUrl());
   return created;
 };
 

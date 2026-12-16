@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Instagram Account Creator",
-  "version": "1.33",
-  "description": "Create Instagram accounts: email or phone signup, desktop mode, manual email/SMS OTP, Accounts Center 2FA, and {username}.json.",
+  "version": "1.34",
+  "description": "Create Instagram accounts: email or mobile signup, page-mode detection, desktop mode, manual email/SMS OTP, Accounts Center 2FA, and {username}.json.",
   "permissions": [
     "storage",
     "cookies",
@@ -36,6 +36,7 @@
         "https://accountscenter.instagram.com/*"
       ],
       "js": [
+        "pagemode.js",
         "content.js"
       ],
       "run_at": "document_idle",

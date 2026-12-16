@@ -32,9 +32,8 @@ cancel the pending registration. If the bridge answers
 stale session and retries. **Cancel** sends `/cancel`; **Force stop** sends the
 bot **❌ Cancel** instead of `/force`, stops the session, clears Instagram and
 Accounts Center cookies/site storage, and clears all local task state. Render
-cache is kept. Every restart also opens
-**https://www.instagram.com/accounts/signup/email/** instead of reusing the old
-signup tab or stopping on the Instagram main page. If the bot cannot find the
+cache is kept. Every restart opens the signup page directly instead of reusing
+the old tab or stopping on the Instagram main page. If the bot cannot find the
 signup OTP within **90 seconds**, the extension sends **❌ Cancel** to return the
 bot to its menu and restarts the account. Unknown bridge errors are retried up
 to three times with a fresh session, fresh cookies/site storage and new account
@@ -54,23 +53,28 @@ alternate buttons, 2FA fallback and the verification-wall retry).
 
 ## Quick start
 
-1. Open `https://www.instagram.com/` in a tab.
-2. Click the extension icon → **Create** tab.
-3. Set the signup email, or enter a mobile number with the country code and no `+` (example `22898671602`), then tick **Sign up with the mobile number**.
-4. Choose **Desktop mode** for a wide window during signup. It returns to the mobile-sized window after 2FA setup finishes.
-5. Set the name, optional username/password, retries and wall mode.
-6. Press **Create account now** (or **➕ Create account** in the floating menu).
+1. Click the extension icon → **Create** tab.
+2. Set the signup email, or enter a mobile number with the country code and no `+` (example `22898671602`), then tick **Sign up with the mobile number**.
+3. Choose **Desktop mode** for a wide window during signup. It returns to the mobile-sized window after 2FA setup finishes.
+4. Set the name, optional username/password, retries and wall mode.
+5. Press **Create account now** (or **➕ Create account** in the floating menu).
 
-The extension opens `instagram.com/accounts/signup/email/` and drives the real
-wizard. **Custom** is the default: type your own address and the floating menu
-asks for the email code once. For mobile signup the floating menu asks for the
-SMS code manually. Mobile signup opens
-`https://www.instagram.com/accounts/signup/phone/` and also tries
-**Confirm**, **Send code**, **Continue**, and **Next** buttons. The newer
-one-page **“Get started on Instagram with a Meta account”** form is also
-supported: it fills the email/mobile, password, birthday, name, and username,
-then clicks **Submit**. Automatic services mint an address and fill the email
-code themselves.
+The extension opens the signup page directly, with no stop on the Instagram
+main page:
+
+- **Mobile mode** → `https://www.instagram.com/accounts/signup/email/`
+- **Desktop mode** → `https://www.instagram.com/accounts/emailsignup/`
+
+`pagemode.js` detects the current page as mobile or desktop from the window
+width, mobile host and user agent. It exposes `window.IGPageMode` to the content
+script, so the URL and the form handling follow the actual page.
+
+The newer one-page **“Get started on Instagram with a Meta Account”** form is
+supported on both layouts. It fills the unlabeled email field, password,
+Month / Day / Year dropdowns, full name and username, then clicks **Submit**.
+The older multi-step wizard still works and tries **Confirm**, **Send code**,
+**Continue**, and **Next** buttons. Automatic services mint an address and fill
+the email code themselves.
 
 ## Floating menu
 

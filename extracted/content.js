@@ -1255,9 +1255,15 @@
    *  create account (in-browser signup)
    * ------------------------------------------------------------------ */
 
-  const SIGNUP_URL = "https://www.instagram.com/accounts/signup/email/";
-  const SIGNUP_PHONE_URL = "https://www.instagram.com/accounts/signup/phone/";
-  const signupUrl = () => (CREATE.useMobile ? SIGNUP_PHONE_URL : SIGNUP_URL);
+  const onSignupPage = () =>
+    window.IGPageMode
+      ? window.IGPageMode.isSignupUrl()
+      : /\/accounts\/(signup|emailsignup)(\/|$|\?)/.test(location.pathname);
+
+  const signupUrl = () => {
+    if (window.IGPageMode) return window.IGPageMode.signupUrl();
+    return "https://www.instagram.com/accounts/signup/email/";
+  };
   const SIGNUP_BIRTHDAY_ISO = "1993-05-15";
 
   const CREATE = {
@@ -1392,7 +1398,14 @@
       const el = $(s);
       if (el && isVisible(el)) return el;
     }
-    return null;
+    const inputs = $$("input").filter(isVisible);
+    return inputs.find((i) =>
+      i.maxLength === 6 || i.maxLength === 8 ||
+      String(i.inputMode || "").toLowerCase() === "numeric" ||
+      /one-time|code|confirmation/i.test(
+        [i.autocomplete, i.name, i.getAttribute("aria-label"), i.placeholder].join(" ")
+      )
+    ) || null;
   };
 
   const codeRejected = () =>
@@ -1777,11 +1790,35 @@
     return false;
   };
 
+  const isTextField = (el) => {
+    const type = String(el.getAttribute("type") || "text").toLowerCase();
+    return !["password", "hidden", "checkbox", "radio", "submit", "button", "search"].includes(type);
+  };
+
+  const metaFormInputs = () => {
+    const inputs = $$("input").filter(isVisible);
+    const pw = inputs.findIndex((el) => String(el.type || "").toLowerCase() === "password");
+    const before = pw >= 0 ? inputs.slice(0, pw).filter(isTextField) : [];
+    const after = pw >= 0 ? inputs.slice(pw + 1) : [];
+    return {
+      email: before[0] || null,
+      name: after.find(isTextField) || null,
+      username: after.find((el) => /username/i.test(el.getAttribute("aria-label") || "") || String(el.type || "").toLowerCase() === "search") || null,
+    };
+  };
+
   const isMetaSignupPage = () => {
     const t = pageText();
     if (!$$('input[type="password"]').find(isVisible)) return false;
+    const form = metaFormInputs();
+    const hasDob = $$("select").filter(isVisible).length >= 3 ||
+      $$('[aria-haspopup="listbox"]').filter(isVisible).length >= 3 ||
+      !!$('input[type="date"]');
+    const hasName = !!form.name || !!$('input[name="full_name"], input[name="fullName"], input[name="name"], input[aria-label="Full name" i], input[placeholder*="Full name" i]');
+    const hasUser = !!form.username || !!$('input[name="username"], input[name="userName"], input[aria-label*="username" i], input[placeholder*="Username" i]');
     return /get started on instagram with a meta account|a meta account lets you access/i.test(t) ||
-      (/mobile number or email address/i.test(t) && /date of birth/i.test(t));
+      (/mobile number or email address/i.test(t) && /date of birth/i.test(t)) ||
+      (hasDob && hasName && hasUser);
   };
 
   const setSelectValue = (el, wanted) => {
@@ -1809,11 +1846,35 @@
         setSelectValue(el, ["15"]);
       }
     }
+
+    // React-style date pickers use combobox buttons instead of <select>.
+    if (selects.length < 3) {
+      for (const part of [
+        { re: /month/i, value: "May" },
+        { re: /day/i, value: "15" },
+        { re: /year/i, value: "1993" },
+      ]) {
+        const el = $$('[role="combobox"], [aria-haspopup="listbox"]').filter(isVisible)
+          .find((x) => part.re.test(x.getAttribute("aria-label") || x.textContent || ""));
+        if (!el) continue;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          await clickEl(el, 500);
+          await sleep(400);
+          const option = $$('[role="option"]').filter(isVisible)
+            .find((o) => norm(o.innerText || o.textContent) === norm(part.value));
+          if (!option) continue;
+          try { option.click(); } catch (e) {}
+          await sleep(600);
+          if (norm(el.innerText || el.textContent).includes(norm(part.value))) break;
+        }
+      }
+    }
     await sleep(250);
   };
 
   const fillMetaSignup = async () => {
-    const emailEl = findEmailInput();
+    const form = metaFormInputs();
+    const emailEl = findEmailInput() || form.email;
     if (emailEl) await typeIntoEl(emailEl, signupValue());
 
     const pws = $$('input[name="password"], input[type="password"]').filter(isVisible);
@@ -1824,10 +1885,10 @@
 
     await fillMetaBirthday();
 
-    const nameEl = $('input[name="full_name"], input[name="fullName"], input[name="name"], input[aria-label="Full name" i], input[aria-label="Name" i], input[placeholder*="Full name" i]');
+    const nameEl = $('input[name="full_name"], input[name="fullName"], input[name="name"], input[aria-label="Full name" i], input[aria-label="Name" i], input[placeholder*="Full name" i]') || form.name;
     if (nameEl && isVisible(nameEl)) await typeIntoEl(nameEl, CREATE.fullName || "Alex Morgan");
 
-    const uname = $('input[name="username"], input[name="userName"], input[aria-label*="username" i], input[placeholder*="Username" i]');
+    const uname = $('input[name="username"], input[name="userName"], input[aria-label*="username" i], input[placeholder*="Username" i]') || form.username;
     if (uname && isVisible(uname)) {
       const want = (CREATE.username || "").trim() || randomUsername();
       await typeIntoEl(uname, want);
@@ -1859,13 +1920,15 @@
     if (CREATE.running) return false;
     CREATE.running = true;
     try {
-      if (!location.href.includes("/accounts/signup")) {
+      if (!onSignupPage()) {
         await persistCreate({ active: true, running: true });
         location.href = signupUrl();
         return "navigating";
       }
 
       await sleep(1200);
+      const mode = window.IGPageMode ? window.IGPageMode.detect() : null;
+      log("page mode: " + (mode ? mode.mode + " (" + mode.reason + ", " + mode.width + "px)" : "unknown"));
       log("create account: " + signupValue() + (CREATE.useMobile ? " (mobile)" : CREATE.autoEmail ? " (auto email)" : ""));
 
       const meta = isMetaSignupPage();
@@ -1895,6 +1958,10 @@
         const low = pageText();
         if (isMetaSignupPage()) {
           if (!CREATE.metaSubmitted || Date.now() - CREATE.metaSubmittedAt > 10000) {
+            if (/username.*(?:not available|taken|isn.t available)|user name.*(?:taken|not available)/i.test(low)) {
+              CREATE.username = randomUsername();
+              log("meta signup: username taken — trying " + CREATE.username);
+            }
             log("meta signup page still open — filling and submitting again");
             await fillMetaSignup();
             CREATE.metaSubmitted = await submitMetaSignup();
@@ -2300,7 +2367,7 @@
 
     if (onAccountsCenter()) return;
 
-    if (st.active && location.href.includes("/accounts/signup")) {
+    if (st.active && onSignupPage()) {
       log("resuming account creation for " + signupValue());
       if (st.paused) await persistCreate({ paused: false, running: true });
       await sleep(800);
@@ -2466,7 +2533,7 @@
       if (st && st.active && !st.postSignup && BACKEND.active &&
           !CREATE.working && !resumeBusy && !TWOFA_SETUP.running &&
           !TWOFA_SETUP.finishing && onMainInstagram() &&
-          !/\/accounts\/signup/.test(location.pathname)) {
+          !onSignupPage()) {
         log("page check: Instagram main page — opening signup email");
         UI && UI.status("Opening the signup page…", "warn");
         location.href = signupUrl();
@@ -3397,6 +3464,7 @@
         "\nPost-signup: " + !!(st && st.postSignup) +
         "\n2FA: " + (TWOFA_SETUP.running ? "running" : "idle") +
         "\nVerification wall: " + (detectHumanCheck() ? "YES" : "no") +
+        "\nPage mode: " + (window.IGPageMode ? window.IGPageMode.detect().mode : "unknown") +
         "\nEmail: " + (CREATE.email || Mail.email || "not set") +
         "\nMobile: " + (CREATE.mobile || "not set") +
         "\nUsername: " + (CREATE.username || STATE.username || "auto"),

@@ -1126,20 +1126,26 @@ const backendResetForRetry = async () => {
   await backendClearState();
 };
 
-const INSTAGRAM_SIGNUP = "https://www.instagram.com/accounts/signup/email/";
+const instagramSignupUrl = async () => {
+  const r = await chrome.storage.local.get(["ig_desktop_mode"]);
+  return r.ig_desktop_mode !== false
+    ? "https://www.instagram.com/accounts/emailsignup/"
+    : "https://www.instagram.com/accounts/signup/email/";
+};
 
 const ensureInstagramTab = async () => {
+  const signupUrl = await instagramSignupUrl();
   const tabs = await chrome.tabs.query({ url: "https://www.instagram.com/*" });
   let tab = (tabs || []).find((item) => item.id) || null;
   if (!tab) {
-    tab = await chrome.tabs.create({ url: INSTAGRAM_SIGNUP, active: true });
+    tab = await chrome.tabs.create({ url: signupUrl, active: true });
   } else {
-    // Open the signup email page directly so a cleared tab cannot stop on the
+    // Open the signup page directly so a cleared tab cannot stop on the
     // Instagram main page.
     try {
-      tab = await chrome.tabs.update(tab.id, { url: INSTAGRAM_SIGNUP, active: true });
+      tab = await chrome.tabs.update(tab.id, { url: signupUrl, active: true });
     } catch (e) {
-      tab = await chrome.tabs.create({ url: INSTAGRAM_SIGNUP, active: true });
+      tab = await chrome.tabs.create({ url: signupUrl, active: true });
     }
   }
   if (!tab || !tab.id) throw new Error("Could not open an Instagram tab");
