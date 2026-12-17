@@ -287,6 +287,8 @@ async def main():
             await ctx.close()
             return summarize()
 
+        # Playwright's headless extension cookie store does not expose
+        # ctx.add_cookies to chrome.cookies, so provide the cookie list here.
         await sw.evaluate(
             """() => {
                 const fake = [

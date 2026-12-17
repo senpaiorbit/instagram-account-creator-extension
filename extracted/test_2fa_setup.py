@@ -268,6 +268,8 @@ async def main():
                 )
             except Exception:
                 pass
+        # Playwright's headless extension cookie store does not expose
+        # ctx.add_cookies to chrome.cookies, so provide the cookie list here.
         await sw.evaluate(
             """() => {
                 const fake = [
