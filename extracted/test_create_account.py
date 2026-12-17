@@ -58,8 +58,12 @@ SIGNUP_HTML = """<!doctype html>
     <p>We sent a 6-digit code to your email.</p>
     <input name="email_confirmation_code" inputmode="numeric" maxlength="6" placeholder="Confirmation code">
     <div id="resendRow">
-      <button id="resendBtn" disabled onclick="resendCode()">Get a new code</button>
-      <span id="resendTimer">We can send a new code in 0:02</span>
+      <button id="noCodeBtn" onclick="openResendSheet()">I didn't receive the code</button>
+      <div id="resendSheet" hidden>
+        <div role="button" onclick="resendCode()">Resend confirmation code</div>
+        <div role="button">Change email address</div>
+        <div role="button">Confirm with mobile number</div>
+      </div>
     </div>
     <button onclick="go(2)">Continue</button>
   </div>
@@ -93,41 +97,20 @@ SIGNUP_HTML = """<!doctype html>
   </div>
 </div>
 <script>
-  var resendCount = 0, resendReady = false, resendTimer = null;
-  function startResendCooldown(){
-    var btn = document.getElementById('resendBtn');
-    var timer = document.getElementById('resendTimer');
-    resendReady = false;
-    resendCount = 0;
-    window.__resend = 0;
-    btn.disabled = true;
-    btn.style.display = 'none';
-    var left = 2;
-    timer.textContent = 'We can send a new code in 0:02';
-    clearInterval(resendTimer);
-    resendTimer = setInterval(function(){
-      left--;
-      if (left <= 0) {
-        clearInterval(resendTimer);
-        resendReady = true;
-        timer.textContent = '';
-        btn.style.display = 'inline-block';
-        btn.disabled = false;
-      } else {
-        timer.textContent = 'We can send a new code in 0:0' + left;
-      }
-    }, 1000);
+  var resendCount = 0;
+  function openResendSheet(){
+    setTimeout(function(){
+      document.getElementById('resendSheet').hidden = false;
+    }, 2000);
   }
   function resendCode(){
-    if (!resendReady) return;
     resendCount++;
     window.__resend = resendCount;
-    document.getElementById('resendTimer').textContent = 'Code sent';
+    document.getElementById('resendSheet').hidden = true;
   }
   function go(n){
     document.querySelectorAll('.step').forEach(function(e){ e.hidden = e.dataset.step != n; });
     window.__step = n;
-    if (n === 1) startResendCooldown();
   }
   function saveHandle(n){
     window.__handle = document.querySelector('input[name="username"]').value;
@@ -215,7 +198,7 @@ async def main():
             await page.wait_for_timeout(1000)
         check("email code box appears", code_visible)
         resend = await page.evaluate("() => window.__resend")
-        check("new code requested once after cooldown", resend == 1, str(resend))
+        check("new code requested once from the resend sheet", resend == 1, str(resend))
         await page.screenshot(path=os.path.join(EXT, "create_test_1_codebox.png"))
 
         if code_visible:

@@ -259,13 +259,15 @@
     async waitForCode(opts = {}) {
       if (!this.auto) return "";
       const since = opts.since || 0;
+      const strictSince = opts.strictSince === true;
       const timeout = opts.timeout || 180000;
       const start = Date.now();
       let polls = 0;
 
       const pick = (codes) => {
         const list = (codes || []).filter((c) => c && c.code && !USED_CODES.has(c.code));
-        return list.find((c) => !since || c.at >= since) || list[0] || null;
+        const fresh = list.find((c) => !since || c.at >= since);
+        return fresh || (strictSince ? null : list[0]) || null;
       };
 
       while (Date.now() - start < timeout) {
@@ -273,7 +275,7 @@
         const r = await this.inbox();
         let hit = pick(r.codes);
 
-        if (!hit && Array.isArray(r.messages)) {
+        if (!hit && !strictSince && Array.isArray(r.messages)) {
           const text = r.messages.map((m) => [m.subject, m.text].filter(Boolean).join("\n")).join("\n");
           const m = text.match(/\b(\d{6}|\d{8})\b/);
           if (m && !USED_CODES.has(m[1])) hit = { code: m[1] };
@@ -1270,6 +1272,7 @@
     if (!t.trim()) {
       try { t = el.textContent || ""; } catch (e) { t = ""; }
     }
+    if (!t.trim() && typeof el.value === "string") t = el.value;
     return norm(t);
   };
 
@@ -1576,6 +1579,12 @@
     "I didn’t get code",
     "Didn't get a code?",
     "Didn’t get a code?",
+    "Didn't receive the code?",
+    "Didn’t receive the code?",
+    "Didn't receive a code?",
+    "Didn’t receive a code?",
+    "I didn't receive it",
+    "I didn’t receive it",
   ];
 
   /** Seconds left before Instagram will send another email code. */
@@ -1598,27 +1607,102 @@
     return left <= 0;
   };
 
+  const RESEND_TRIGGER_RE =
+    /(?:i\s+)?didn.?t\s+(?:receive|get)\s+(?:the\s+|a\s+)?code|didn.?t\s+receive\s+it|no\s+code/i;
+
+  const resendRoots = () => {
+    const roots = [];
+    const dlg = topDialog();
+    if (dlg && dlg !== document) roots.push(dlg);
+    roots.push(document);
+    return roots;
+  };
+
+  const findResendAction = () => {
+    const labels = RESEND_CODE_ACTIONS.map(norm).sort((a, b) => b.length - a.length);
+    const scan = (pool) => {
+      const loose = [];
+      const seen = new Set();
+      for (const root of resendRoots()) {
+        for (const el of $$(pool, root)) {
+          if (seen.has(el)) continue;
+          seen.add(el);
+          if (!isVisible(el)) continue;
+          const t = labelOf(el);
+          if (!t || t.length > 120) continue;
+          if (labels.includes(t)) return el;
+          if (labels.some((l) => t.includes(l))) loose.push(el);
+        }
+      }
+      loose.sort((a, b) => labelOf(a).length - labelOf(b).length);
+      return loose[0] || null;
+    };
+    return scan(CLICK_POOL) || scan("span, div, li");
+  };
+
+  const isDisabledControl = (el) =>
+    !!el && (el.disabled || el.getAttribute("aria-disabled") === "true");
+
+  /** Wait for the resend action to appear and become enabled, then click it. */
+  const waitAndClickResendAction = async (timeout = 20000) => {
+    const start = Date.now();
+    let sawDisabled = false;
+    while (Date.now() - start < timeout) {
+      const el = findResendAction();
+      if (el) {
+        if (isDisabledControl(el)) {
+          if (!sawDisabled) {
+            sawDisabled = true;
+            log("resend action is disabled — waiting for it");
+          }
+        } else {
+          await clickEl(el, 900);
+          log("clicked resend action: " + labelOf(el));
+          return true;
+        }
+      }
+      await sleep(400);
+    }
+    return false;
+  };
+
+  const findResendTrigger = () => {
+    const scan = (pool) => {
+      const seen = new Set();
+      for (const root of resendRoots()) {
+        for (const el of $$(pool, root)) {
+          if (seen.has(el)) continue;
+          seen.add(el);
+          if (!isVisible(el)) continue;
+          const t = labelOf(el);
+          if (t && t.length <= 80 && RESEND_TRIGGER_RE.test(t)) return el;
+        }
+      }
+      return null;
+    };
+    return scan(CLICK_POOL) || scan("span, div, li");
+  };
+
   /**
    * Click the page's resend action. Instagram often hides it behind a
-   * "more options" sheet, so open that first when the text is not visible.
+   * "I didn't receive the code" sheet, so open that first when the action
+   * is not visible. Only report success after the action was actually clicked.
    */
   const clickResendCode = async () => {
-    const clickAction = async () => {
-      for (const label of RESEND_CODE_ACTIONS) {
-        if (await clickText(label, 700, { exact: true })) return true;
-      }
-      return false;
-    };
+    if (await waitAndClickResendAction(800)) return true;
 
-    if (await clickAction()) return true;
-
-    // Some versions hide resend behind "I didn't get a code".
     for (const label of RESEND_CODE_TRIGGERS) {
       if (await clickText(label, 700, { exact: true })) {
-        await sleep(500);
-        await clickAction();
-        return true;
+        log("opened resend options");
+        if (await waitAndClickResendAction(20000)) return true;
       }
+    }
+
+    const trigger = findResendTrigger();
+    if (trigger) {
+      await clickEl(trigger, 700);
+      log("opened resend options");
+      if (await waitAndClickResendAction(20000)) return true;
     }
 
     const more = $$('button, [role="button"], [aria-label]').find((el) => {
@@ -1631,7 +1715,7 @@
     if (!more) return false;
 
     await clickEl(more, 500);
-    return await clickAction();
+    return await waitAndClickResendAction(20000);
   };
 
   const resendCode = async (tries = 2, force = false, stillNeeded = null) => {
@@ -1642,6 +1726,7 @@
       if (await clickResendCode()) {
         lastResendAt = Date.now();
         log("new email code requested");
+        UI && UI.codeStatus && UI.codeStatus("New code requested — waiting for the email…");
         return true;
       }
       await waitForResendCooldown();
@@ -1702,8 +1787,19 @@
       let code = await Mail.waitForCode({ since: 0, timeout: 10000 });
       for (let attempt = 0; !code && attempt < 2; attempt++) {
         log("no code after 10s — clicking I didn't receive the code");
-        if (await resendCode(1, true)) log("confirmation code resend requested");
-        code = await Mail.waitForCode({ since: 0, timeout: 20000 });
+        const resendAt = Date.now();
+        const resent = await resendCode(1, true);
+        if (resent) log("confirmation code resend requested");
+        // After a resend, ignore codes already in the inbox: Instagram has
+        // invalidated them. Only a code first seen after the resend is used.
+        code = await Mail.waitForCode({
+          since: resent ? resendAt : 0,
+          strictSince: resent,
+          timeout: 20000,
+        });
+        if (!code && resent) {
+          code = await Mail.waitForCode({ since: 0, timeout: 5000 });
+        }
       }
       if (code) {
         UI && UI.codeStatus && UI.codeStatus("Code received: " + code);
