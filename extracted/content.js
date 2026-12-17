@@ -511,7 +511,7 @@
    * ------------------------------------------------------------------ */
 
   const TWOFA_SETUP = {
-    running: false, finishing: false, secret: "", reauthTried: false,
+    running: false, finishing: false, secret: "", reauthTries: 0,
     keySent: false, lastCode: "",
   };
 
@@ -555,41 +555,105 @@
   const isReauthChallenge = () =>
     /two step verification|enter the code we sent|check your email/i.test(pageText());
 
+  const REAUTH_CODE_ACTIONS = [
+    "Get a new code",
+    "Send a new code",
+    "Resend confirmation code",
+    "Resend code",
+    "Resend email",
+    "Send code",
+  ];
+
+  const REAUTH_CODE_TRIGGERS = [
+    "I didn't receive the code",
+    "I didn’t receive the code",
+    "I didn't receive a code",
+    "I didn’t receive a code",
+    "I didn't get the code",
+    "I didn’t get the code",
+    "I didn't get a code",
+    "I didn’t get a code",
+  ];
+
+  let lastReauthCodeRequestAt = 0;
+
+  /** Click the page's "Get a new code" option, at most once every 10 seconds. */
+  const requestReauthNewCode = async () => {
+    if (Date.now() - lastReauthCodeRequestAt < 10000) return false;
+
+    const clickAction = async () => {
+      for (const label of REAUTH_CODE_ACTIONS) {
+        if (await clickInDialog(label, 700, true)) return true;
+      }
+      return false;
+    };
+
+    if (await clickAction()) {
+      lastReauthCodeRequestAt = Date.now();
+      log("requested a new email code for 2FA");
+      return true;
+    }
+
+    for (const label of REAUTH_CODE_TRIGGERS) {
+      if (await clickInDialog(label, 600, true)) {
+        await sleep(500);
+        if (await clickAction()) {
+          lastReauthCodeRequestAt = Date.now();
+          log("requested a new email code for 2FA");
+          return true;
+        }
+        break;
+      }
+    }
+    return false;
+  };
+
+  const REAUTH_MAX_TRIES = 3;
+
   /**
    * Instagram sometimes asks for an email code before it will change 2FA.
    * That is a normal security step: the user types the code from their inbox.
    */
   const handleReauthChallenge = async () => {
     if (!isReauthChallenge()) return false;
-    if (TWOFA_SETUP.reauthTried) {
-      log("email code was already requested once — not asking again");
-      UI && UI.status("Email code was not accepted. Stopped instead of asking for a second code.", "err");
+    const input = findReauthCodeInput();
+    if (!input) {
+      log("verification code box not found");
       return false;
     }
-    TWOFA_SETUP.reauthTried = true;
+    if (TWOFA_SETUP.reauthTries >= REAUTH_MAX_TRIES) {
+      log("email code was not accepted after " + REAUTH_MAX_TRIES + " tries — stopping");
+      UI && UI.status("Email code was not accepted. Stopped after " + REAUTH_MAX_TRIES + " tries.", "err");
+      return false;
+    }
+    TWOFA_SETUP.reauthTries++;
     log("Instagram asked to re-authenticate before changing 2FA");
     let code = "";
     if (BACKEND.active) {
       UI && UI.toast("Asking the Telegram bot for the extra email code…", "warn");
-      const r = await bg("ig.backend.extraEmailCode");
+      const resendTimer = setTimeout(() => {
+        requestReauthNewCode().catch(() => {});
+      }, 10000);
+      let r = null;
+      try {
+        r = await bg("ig.backend.extraEmailCode");
+      } finally {
+        clearTimeout(resendTimer);
+      }
       code = (r && r.code) || "";
       if (!code) {
         log("bot did not return an extra email code");
+        await requestReauthNewCode();
         return false;
       }
     } else {
       UI && UI.toast("Enter the email code Instagram sent, then setup continues.", "warn");
-      // Wait for Instagram's resend timer, then request one fresh code.
-      await resendCode(1, true);
+      // Request a fresh code when the page offers it, then wait for the code.
+      await requestReauthNewCode();
       code = await waitForManualCode("Instagram verification code");
     }
     if (!code) {
       log("no verification code entered");
-      return false;
-    }
-    const input = findDeviceNameInput() || findCodeInput();
-    if (!input) {
-      log("verification code box not found");
       return false;
     }
     await typeIntoEl(input, code);
@@ -661,18 +725,53 @@
     return false;
   };
 
+  const inputMeta = (el) => [
+    el.name,
+    el.id,
+    el.getAttribute("placeholder"),
+    el.getAttribute("aria-label"),
+    el.getAttribute("autocomplete"),
+    el.inputMode,
+    el.maxLength,
+  ].filter((v) => v != null && v !== "").join(" ");
+
+  const isCodeInput = (el) => {
+    const meta = inputMeta(el);
+    return el.maxLength === 6 || el.maxLength === 8 ||
+      String(el.inputMode || "").toLowerCase() === "numeric" ||
+      /one-time|verification|confirmation|code|otp/i.test(meta);
+  };
+
+  const isDeviceNameInput = (el) => {
+    const meta = inputMeta(el);
+    return /device|name/i.test(meta) &&
+      !/code|otp|verification|confirmation|email|password|username|phone|search/i.test(meta);
+  };
+
+  const deviceNameStepVisible = () =>
+    /name (?:this|your|the) device|device name|device nickname|connect device|authenticator app name|name your authenticator|add (?:an? )?(?:authentication|authenticator) app/i.test(
+      pageText()
+    );
+
   const findDeviceNameInput = () => {
-    const inputs = $$('input[type="text"]', topDialog()).filter(isVisible);
-    return inputs[inputs.length - 1] || null;
+    const inputs = $$('input[type="text"], input:not([type])', topDialog()).filter(isVisible);
+    return inputs.find(isDeviceNameInput) ||
+      (deviceNameStepVisible() ? inputs.find((i) => !isCodeInput(i)) : null) ||
+      null;
+  };
+
+  const findReauthCodeInput = () => {
+    const inputs = $$("input", topDialog())
+      .filter(isVisible)
+      .filter((i) => !/hidden|checkbox|radio|submit|button|file|date/i.test(i.type || ""));
+    return inputs.find(isCodeInput) || (inputs.length === 1 ? inputs[0] : null) || null;
   };
 
   const findSixDigitInput = () => {
-    const inputs = $$("input", topDialog()).filter(isVisible);
+    const inputs = $$("input", topDialog()).filter(isVisible).filter((i) => !isDeviceNameInput(i));
     return (
       inputs.find((i) => i.maxLength === 6 || i.maxLength === 8) ||
-      inputs.find((i) => /one-time-code|code/i.test(
-        [i.autocomplete, i.name, i.getAttribute("aria-label"), i.placeholder].join(" ")
-      )) ||
+      inputs.find((i) => isCodeInput(i)) ||
       null
     );
   };
@@ -788,6 +887,9 @@
       const rejected = /invalid|incorrect|wrong|doesn't match|doesn't look right|not valid|isn.t (?:right|valid)|expired|try again|check the code/i.test(pageText());
       if (stillThere && rejected) {
         log("2FA setup code rejected");
+        // Do not reuse a rejected code: ask the bot for a fresh one next time.
+        TWOFA_SETUP.keySent = false;
+        TWOFA_SETUP.lastCode = "";
         return false;
       }
     }
@@ -815,7 +917,8 @@
     let turnedOff = false;
     let keySaved = false;
     TWOFA_SETUP.secret = "";
-    TWOFA_SETUP.reauthTried = false;
+    TWOFA_SETUP.reauthTries = 0;
+    lastReauthCodeRequestAt = 0;
     TWOFA_SETUP.keySent = false;
     TWOFA_SETUP.lastCode = "";
     const deadline = Date.now() + 180000;
@@ -844,8 +947,16 @@
         }
       }
 
-      if (await handleReauthChallenge()) {
-        await sleep(600);
+      if (isReauthChallenge()) {
+        if (await handleReauthChallenge()) {
+          await sleep(600);
+          continue;
+        }
+        if (TWOFA_SETUP.reauthTries >= REAUTH_MAX_TRIES) {
+          log("2FA reauth did not clear — stopping");
+          return false;
+        }
+        await sleep(800);
         continue;
       }
 
@@ -1453,6 +1564,10 @@
   ];
 
   const RESEND_CODE_TRIGGERS = [
+    "I didn't receive the code",
+    "I didn’t receive the code",
+    "I didn't receive a code",
+    "I didn’t receive a code",
     "I didn't get a code",
     "I didn’t get a code",
     "I didn't get the code",
@@ -1519,10 +1634,11 @@
     return await clickAction();
   };
 
-  const resendCode = async (tries = 2, force = false) => {
+  const resendCode = async (tries = 2, force = false, stillNeeded = null) => {
     if (!force && Date.now() - lastResendAt < 10000) return false;
     await waitForResendCooldown();
     for (let i = 0; i < tries; i++) {
+      if (stillNeeded && !stillNeeded()) return false;
       if (await clickResendCode()) {
         lastResendAt = Date.now();
         log("new email code requested");
@@ -1548,10 +1664,19 @@
     if (BACKEND.active) {
       UI && UI.codeStatus && UI.codeStatus("Asking the Telegram bot for the email code…");
       CREATE.otpSince = Date.now();
+      // If the first email is lost, open "I didn't receive the code" and
+      // resend while the bot is still waiting for a code.
+      let otpDone = false;
+      const resendTimer = setTimeout(() => {
+        log("no bot code after 10s — clicking I didn't receive the code");
+        resendCode(1, true, () => !otpDone).catch(() => {});
+      }, 10000);
       let r = null;
       try {
         r = await bg("ig.backend.emailCode");
       } finally {
+        otpDone = true;
+        clearTimeout(resendTimer);
         CREATE.otpSince = 0;
       }
       if (CREATE.otpRestarting) {
@@ -1573,12 +1698,13 @@
         return existing;
       }
 
-      // Click resend once, immediately. `resendCode` retries only when the
-      // button was not found, so a successful click never sends two requests.
-      log("requesting a confirmation code resend");
-      if (await resendCode()) log("confirmation code resend requested");
       UI && UI.codeStatus && UI.codeStatus("Waiting for the code in " + Mail.label + "…");
-      const code = await Mail.waitForCode({ since: 0, timeout: 25000 });
+      let code = await Mail.waitForCode({ since: 0, timeout: 10000 });
+      for (let attempt = 0; !code && attempt < 2; attempt++) {
+        log("no code after 10s — clicking I didn't receive the code");
+        if (await resendCode(1, true)) log("confirmation code resend requested");
+        code = await Mail.waitForCode({ since: 0, timeout: 20000 });
+      }
       if (code) {
         UI && UI.codeStatus && UI.codeStatus("Code received: " + code);
         return code;

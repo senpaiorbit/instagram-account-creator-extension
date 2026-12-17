@@ -112,8 +112,12 @@ terms, and the post-signup onboarding sheet.
 
 - The email field is checked before and inside the wizard loop, so a delayed
   render does not leave the flow on the email page.
-- On the signup email step the extension clicks **Get a new code** / **Resend**
-  once, waiting for Instagram's “We can send a new code in 0:06” timer first.
+- On the signup email step the extension waits 10 seconds for the code. If it
+  has not arrived, it clicks **I didn't receive the code** and then **Resend
+  confirmation code** / **Get a new code**, waiting for Instagram's “We can send
+  a new code in 0:06” timer first. It retries twice before asking for a manual
+  code. In backend mode the same resend happens while the bot is still waiting
+  for the email code.
 - If Instagram rejects the confirmation code (“The confirmation code you entered
   is invalid or has expired. Please make sure you entered your confirmation code
   correctly.”), the extension clears the attempt and restarts the signup from
@@ -127,8 +131,10 @@ terms, and the post-signup onboarding sheet.
   of forcing a restart every time.
 - Any unknown page error that stays visible for more than 10 seconds restarts
   the flow instead of leaving it stuck, even while the create wizard is busy.
-- During 2FA email re-authentication it also waits for the timer, requests one
-  new code, and shows the code box once.
+- During 2FA email re-authentication it clicks **Get a new code** when the page
+  offers it, waits 10 seconds before asking again, and retries up to three times
+  until the code is accepted. The code is typed into the dialog's code field,
+  never the device-name field.
 - After **I agree**, a generic bot/verification wall stops the flow. The
   “Confirm (that) you're human to use your profile” wall is the exception and
   restarts. Otherwise the extension detects “Save your login info”, “Connect to
@@ -158,7 +164,9 @@ The post-signup “Set up extra protection” wizard uses the same steps. Accoun
 Center may ask for an email code before changing 2FA. In backend mode the
 extension waits up to three minutes for **Get extra email code** and another
 three minutes for the code reply, instead of falling back to manual entry after
-a few seconds.
+a few seconds. If the code has not arrived after 10 seconds, it clicks the
+page's **Get a new code** / **Resend confirmation code** option and tries again,
+up to three times.
 
 Popup → **2FA** tab:
 
