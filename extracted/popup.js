@@ -524,9 +524,9 @@ $("backendRun").addEventListener("click", async () => {
 
 $("backendBalance").addEventListener("click", async () => {
   await saveBackend();
-  $("backendProbe").textContent = "sending /balance…";
+  $("backendProbe").textContent = "sending 💰 Balance…";
   const r = await chrome.runtime.sendMessage({ action: "ig.backend.balance" }).catch((e) => ({ ok: false, error: e.message }));
-  renderProbe(r && r.ok ? { command: "/balance", reply: r.reply } : { command: "/balance", error: (r && r.error) || "unknown" });
+  renderProbe(r && r.ok ? { command: "💰 Balance", reply: r.reply } : { command: "💰 Balance", error: (r && r.error) || "unknown" });
   setStatus(r && r.ok ? "Bot balance: " + (r.reply || "no reply") : "Balance failed: " + ((r && r.error) || "unknown"), r && r.ok ? "ok" : "err");
 });
 

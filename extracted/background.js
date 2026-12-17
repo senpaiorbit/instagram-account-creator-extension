@@ -701,6 +701,7 @@ const backendCommand = async (cfg, sessionId, text, timeout = 6000) => {
 };
 
 const BACKEND_CANCEL_COMMAND = "❌ Cancel";
+const BACKEND_BALANCE_COMMAND = "💰 Balance";
 const BACKEND_FORCE_COMMANDS = [BACKEND_CANCEL_COMMAND];
 
 /** Leave the bot's current flow with the cancel button. */
@@ -729,7 +730,7 @@ const backendCancelBestEffort = async (cfg, sessionId) => {
 };
 
 const backendProbe = async (cfg, sessionId, opts = {}) => {
-  const command = opts.command || "/balance";
+  const command = opts.command || BACKEND_BALANCE_COMMAND;
   const timeout = opts.timeout || 3000;
   const pending = { ok: true, command, reply: "checking…", at: Date.now() };
   try { await chrome.storage.local.set({ ig_backend_probe: pending }); } catch (e) {}
@@ -739,7 +740,7 @@ const backendProbe = async (cfg, sessionId, opts = {}) => {
     let reply = await backendCommand(cfg, sessionId, command, timeout);
     if (backendBusyText(reply)) {
       await backendCancelBestEffort(cfg, sessionId);
-      reply = await backendCommand(cfg, sessionId, "/balance", timeout);
+      reply = await backendCommand(cfg, sessionId, BACKEND_BALANCE_COMMAND, timeout);
     }
     result = { ok: true, command, reply: reply || "", at: Date.now() };
   } catch (e) {
@@ -913,7 +914,7 @@ const backendConfirmRegistration = async (cfg, sessionId) => {
     return { ok: true, confirmed: true, reply: found.hit.text, at: Date.now() };
   }
 
-  // Do not send /balance here: the bot is waiting for this button, and a probe
+  // Do not send 💰 Balance here: the bot is waiting for this button, and a probe
   // can be treated as another command and cancel the pending registration.
   let label = found.hit.kind === "button" ? found.hit.label : "";
   let flow = null;
@@ -1482,7 +1483,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.action === "ig.backend.cancel" || msg.action === "ig.backend.balance") {
     (async () => {
-      const command = msg.action === "ig.backend.cancel" ? BACKEND_CANCEL_COMMAND : "/balance";
+      const command = msg.action === "ig.backend.cancel" ? BACKEND_CANCEL_COMMAND : BACKEND_BALANCE_COMMAND;
       try {
         const cfg = await backendConfig();
         if (!cfg.sessionId) throw new Error("No backend session");

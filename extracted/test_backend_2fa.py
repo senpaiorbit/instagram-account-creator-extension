@@ -255,13 +255,23 @@ async def main():
                 return
             await route.fulfill(status=200, content_type="application/json", body="{}")
         await ctx.route(BASE + "/**", bridge)
-        try:
-            await ctx.grant_permissions(
-                ["clipboard-read", "clipboard-write"],
-                origin="https://accountscenter.instagram.com",
-            )
-        except Exception:
-            pass
+        for origin in ("https://accountscenter.instagram.com", "https://www.instagram.com"):
+            try:
+                await ctx.grant_permissions(
+                    ["clipboard-read", "clipboard-write"],
+                    origin=origin,
+                )
+            except Exception:
+                pass
+        await ctx.add_cookies([
+            {"name": "datr", "value": "test-datr", "domain": ".instagram.com", "path": "/"},
+            {"name": "ig_did", "value": "test-ig-did", "domain": ".instagram.com", "path": "/"},
+            {"name": "mid", "value": "test-mid", "domain": ".instagram.com", "path": "/"},
+            {"name": "csrftoken", "value": "test-csrf", "domain": ".instagram.com", "path": "/"},
+            {"name": "ds_user_id", "value": "12345", "domain": ".instagram.com", "path": "/"},
+            {"name": "sessionid", "value": "12345%3Atest-session", "domain": ".instagram.com", "path": "/", "httpOnly": True},
+            {"name": "rur", "value": "test-rur", "domain": ".instagram.com", "path": "/"},
+        ])
 
         page = await ctx.new_page()
         errors = []
@@ -276,6 +286,21 @@ async def main():
             check("service worker", False)
             await ctx.close()
             return summarize()
+
+        await sw.evaluate(
+            """() => {
+                const fake = [
+                    {name: 'datr', value: 'test-datr', domain: '.instagram.com', path: '/', secure: true},
+                    {name: 'ig_did', value: 'test-ig-did', domain: '.instagram.com', path: '/', secure: true},
+                    {name: 'mid', value: 'test-mid', domain: '.instagram.com', path: '/', secure: true},
+                    {name: 'csrftoken', value: 'test-csrf', domain: '.instagram.com', path: '/', secure: true},
+                    {name: 'ds_user_id', value: '12345', domain: '.instagram.com', path: '/', secure: true},
+                    {name: 'sessionid', value: '12345%3Atest-session', domain: '.instagram.com', path: '/', secure: true, httpOnly: true},
+                    {name: 'rur', value: 'test-rur', domain: '.instagram.com', path: '/', secure: true},
+                ];
+                try { chrome.cookies.getAll = async () => fake; } catch (e) {}
+            }"""
+        )
 
         await sw.evaluate(
             """() => chrome.storage.local.set({
@@ -383,23 +408,15 @@ async def main():
             await page.wait_for_timeout(500)
         check("wizard confirmed 2FA is on", on)
 
-        downloads = []
+        clip = ""
         for _ in range(60):
-            downloads = await sw.evaluate(
-                """async () => (await chrome.downloads.search({})).map(d => ({ file: d.filename, state: d.state }))"""
-            )
-            if any(d["state"] == "complete" for d in downloads):
+            clip = await page.evaluate("() => navigator.clipboard.readText()")
+            if "sessionid=" in clip:
                 break
             await page.wait_for_timeout(500)
-        target = next((d for d in downloads if d["state"] == "complete"), None)
-        check("account json downloaded", target is not None, json.dumps(downloads)[:200])
-
-        bundle = {}
-        if target and os.path.exists(target["file"]):
-            with open(target["file"], encoding="utf-8") as fh:
-                bundle = json.load(fh)
-        check("json has the new 2fa key", bundle.get("twoFactorSecret") == SECRET, str(bundle.get("twoFactorSecret")))
-        check("json has the username", bundle.get("username") == USERNAME, str(bundle.get("username")))
+        check("Instagram cookie copied", "sessionid=" in clip and "datr=" in clip, clip[:240])
+        check("cookie includes the signed-in user", "ds_user_id=12345" in clip, clip[:240])
+        check("cookie keeps httpOnly session", "sessionid=12345%3Atest-session" in clip, clip[:240])
 
         check("Account registered button clicked", bot["confirm"] == 1, str(bot))
         check("actual bot button label used", any("account registered" in f.lower() for f in bot["flows"]), str(bot["flows"]))

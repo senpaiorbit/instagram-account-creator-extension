@@ -260,6 +260,29 @@ async def main():
             await ctx.close()
             return summarize()
 
+        for origin in ("https://accountscenter.instagram.com", "https://www.instagram.com"):
+            try:
+                await ctx.grant_permissions(
+                    ["clipboard-read", "clipboard-write"],
+                    origin=origin,
+                )
+            except Exception:
+                pass
+        await sw.evaluate(
+            """() => {
+                const fake = [
+                    {name: 'datr', value: 'test-datr', domain: '.instagram.com', path: '/', secure: true},
+                    {name: 'ig_did', value: 'test-ig-did', domain: '.instagram.com', path: '/', secure: true},
+                    {name: 'mid', value: 'test-mid', domain: '.instagram.com', path: '/', secure: true},
+                    {name: 'csrftoken', value: 'test-csrf', domain: '.instagram.com', path: '/', secure: true},
+                    {name: 'ds_user_id', value: '12345', domain: '.instagram.com', path: '/', secure: true},
+                    {name: 'sessionid', value: '12345%3Atest-session', domain: '.instagram.com', path: '/', secure: true, httpOnly: true},
+                    {name: 'rur', value: 'test-rur', domain: '.instagram.com', path: '/', secure: true},
+                ];
+                try { chrome.cookies.getAll = async () => fake; } catch (e) {}
+            }"""
+        )
+
         await sw.evaluate(
             """() => chrome.storage.local.set({
                 ig_username: 'alex4646034',
@@ -367,38 +390,15 @@ async def main():
             await page.wait_for_timeout(500)
         check("wizard confirmed 2FA is on", finished)
 
-        downloads = []
+        clip = ""
         for _ in range(60):
-            downloads = await sw.evaluate(
-                """async () => (await chrome.downloads.search({})).map(d => ({ file: d.filename, state: d.state }))"""
-            )
-            if any(d["file"].endswith(USERNAME + ".json") and d["state"] == "complete" for d in downloads):
+            clip = await page.evaluate("() => navigator.clipboard.readText()")
+            if "sessionid=" in clip:
                 break
             await page.wait_for_timeout(500)
-
-        want = USERNAME + ".json"
-        # Playwright renames the saved file, so the requested name comes from the log.
-        log_text = await sw.evaluate(
-            """() => (typeof logs === 'undefined' ? '' : logs.map((l) => l.msg).join('\\n'))"""
-        )
-        named = [l for l in log_text.splitlines() if "account json" in l]
-        check("download requested as {username}.json", any(want in l for l in named),
-              (named[-1:] or log_text[-160:])[0] if named else log_text[-160:])
-
-        target = next((d for d in downloads if d["state"] == "complete"), None)
-        check("download finished", target is not None, json.dumps(downloads)[:200])
-
-        bundle = {}
-        if target and os.path.exists(target["file"]):
-            with open(target["file"], encoding="utf-8") as fh:
-                bundle = json.load(fh)
-
-        check("json has the username", bundle.get("username") == USERNAME, str(bundle.get("username")))
-        check("json has the password", bundle.get("password") == PASSWORD, str(bundle.get("password")))
-        check("json has the 2fa key", bundle.get("twoFactorSecret") == SECRET, str(bundle.get("twoFactorSecret")))
-        check("json has the first name", bundle.get("firstName") == "Alex", str(bundle.get("firstName")))
-        check("json carries cookies", isinstance(bundle.get("cookies"), list), str(type(bundle.get("cookies"))))
-        check("json carries local storage", isinstance((bundle.get("origins") or [{}])[0].get("localStorage"), dict))
+        check("Instagram cookie copied", "sessionid=" in clip and "datr=" in clip, clip[:240])
+        check("cookie includes the signed-in user", "ds_user_id=12345" in clip, clip[:240])
+        check("cookie keeps httpOnly session", "sessionid=12345%3Atest-session" in clip, clip[:240])
 
         check("no page errors", not errors, "; ".join(errors[:3]))
         await ctx.close()

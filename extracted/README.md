@@ -1,7 +1,7 @@
 # Instagram Account Creator — Browser Extension
 
 Creates Instagram accounts in the browser and finishes Accounts Center 2FA:
-signup → email code or mobile code → password → birthday → name → username → terms → 2FA off/on → `{username}.json`.
+signup → email code or mobile code → password → birthday → name → username → terms → 2FA off/on → Instagram cookie copied to the clipboard. The manual **Save JSON** button is still available.
 
 A floating draggable menu works on Instagram desktop and mobile web. A 5-second
 page checker resumes after reloads and runs fallback actions when a page stops
@@ -18,13 +18,13 @@ It does not log in or out of an existing account.
 **Get code** when the email-code box appears, sends the Instagram 2FA key to the
 bot for the one-time code, then finds the bot's actual **✅ Account registered**
 button (including the emoji), clicks it, and waits for the bot's
-**report has been received** reply. After the JSON is saved, **Loop** starts the
-next account with another account info block.
+**report has been received** reply. After the Instagram cookie is copied, **Loop**
+starts the next account with another account info block.
 
 **Open 2FA** opens
 `https://accountscenter.instagram.com/?theme=dark&entry_point=app_settings`.
 
-Before each bot action the extension sends `/balance` to verify the bot is
+Before each bot action the extension sends **💰 Balance** to verify the bot is
 reachable and shows the reply in the menu. The final **✅ Account registered**
 click skips that probe because the bot is waiting for the button and a probe can
 cancel the pending registration. If the bridge answers
@@ -33,12 +33,13 @@ stale session and retries. **Cancel** sends **❌ Cancel**; **Force stop** sends
 bot **❌ Cancel** instead of `/force`, stops the session, clears Instagram and
 Accounts Center cookies/site storage, and clears all local task state. Render
 cache is kept. Every restart opens the signup page directly instead of reusing
-the old tab or stopping on the Instagram main page. If the bot cannot find the
-signup OTP within **90 seconds**, the extension sends **❌ Cancel** to return the
-bot to its menu and restarts the account. Unknown bridge errors are retried up
-to three times with a fresh session, fresh cookies/site storage and new account
-details from the bot. Known problems keep their normal fallbacks (code resend,
-alternate buttons, 2FA fallback and the verification-wall retry).
+the old tab or stopping on the Instagram main page. If the bot does not return
+the signup code, the extension asks it again, resends the Instagram email after
+**40 seconds**, keeps the page open and finally offers manual code entry instead
+of restarting the account. Unknown bridge errors are retried up to three times
+with a fresh session, fresh cookies/site storage and new account details from
+the bot. Known problems keep their normal fallbacks (code resend, alternate
+buttons, 2FA fallback and the verification-wall retry).
 
 ## Install
 
@@ -112,12 +113,13 @@ terms, and the post-signup onboarding sheet.
 
 - The email field is checked before and inside the wizard loop, so a delayed
   render does not leave the flow on the email page.
-- On the signup email step the extension waits 10 seconds for the code. If it
+- On the signup email step the extension waits **40 seconds** for the code. If it
   has not arrived, it clicks **I didn't receive the code** and then **Resend
   confirmation code** / **Get a new code**, waiting for Instagram's “We can send
   a new code in 0:06” timer first. It retries twice before asking for a manual
-  code. In backend mode the same resend happens while the bot is still waiting
-  for the email code.
+  code. In backend mode it asks the bot for **Get code** first, then clicks the
+  page resend so the bot is already watching the mailbox, waits 40 seconds,
+  resends once more if needed, and never restarts the account on an OTP timeout.
 - If Instagram rejects the confirmation code (“The confirmation code you entered
   is invalid or has expired. Please make sure you entered your confirmation code
   correctly.”), the extension clears the attempt and restarts the signup from
@@ -157,8 +159,8 @@ turns it **on again** with a fresh key:
 5. Copy the key in four-character groups, e.g. `EHFT AKEF F5OO 5FR2`.
 6. Enter the generated 6- or 8-digit code and confirm **Your two-factor
    authentication has been set up**.
-7. Click the bot's **✅ Account registered** button, wait for the report, download
-   `{username}.json`, then start the next account when **Loop** is on.
+7. Click the bot's **✅ Account registered** button, wait for the report, copy the
+   Instagram cookie to the clipboard, then start the next account when **Loop** is on.
 
 The post-signup “Set up extra protection” wizard uses the same steps. Accounts
 Center may ask for an email code before changing 2FA. In backend mode the
@@ -178,7 +180,8 @@ Popup → **2FA** tab:
 
 ## `{username}.json`
 
-Written after account creation, after 2FA setup, or on demand:
+Written on demand from **Save JSON** or the 2FA capture button. The automatic
+completion path copies the Instagram cookie instead of downloading this file:
 
 ```json
 {
@@ -252,7 +255,7 @@ It shows the captured `code`, `code_2fa` and `one_time_code`. The bot often send
 for the later code instead of stopping at the first reply. After 2FA the extension
 does not guess the button text: it reads the bot message, clicks the real
 **✅ Account registered** button, and waits for the report confirmation.
-**Balance** sends `/balance`, **Cancel** sends **❌ Cancel**, and **Force stop all**
+**Balance** sends **💰 Balance**, **Cancel** sends **❌ Cancel**, and **Force stop all**
 sends **❌ Cancel**, stops the session, clears cookies/site storage and resets
 local task state. It never sends `/force` and keeps the render cache.
 **Loop** (on by default) sends **❌ Cancel** to return the bot to its menu, stops
@@ -279,14 +282,14 @@ bridge directly from the service worker.
 | `test_create_account.py` | End-to-end signup wizard + resend cooldown (8 checks) |
 | `test_create_onboarding.py` | Signup → reloaded onboarding → Accounts Center 2FA (11 checks) |
 | `test_post_signup_2fa.py` | Post-signup 2FA wizard and JSON export (13 checks) |
-| `test_2fa_setup.py` | Accounts Center 2FA off → on, email reauth, JSON (17 checks) |
+| `test_2fa_setup.py` | Accounts Center 2FA off → on, email reauth, cookie copy (12 checks) |
 | `test_page_check.py` | 5-second page checker resumes an active create flow (5 checks) |
 | `test_mail_autofill.py` | Temp-mail address + automatic signup code (10 checks) |
 | `test_mail_api.py` | instatempmail.com API mailbox (11 checks) |
 | `test_bot_retry.py` | Verification wall retry, give-up, pause, cooldown (24 checks) |
 | `test_backend_preset.py` | Bot account info starts the signup, built-in key, test/stop calls (14 checks) |
 | `test_backend_2fa.py` | Bot supplies extra email and one-time codes; key sent once, success screen, Account registered button, report, ❌ Cancel and loop restart (18 checks) |
-| `test_backend_force.py` | `/balance`, ❌ Cancel, ❌ Cancel Force stop, cookie clearing, rejected-code cookie retention, retries and signup-page loop restart (21 checks) |
+| `test_backend_force.py` | 💰 Balance, ❌ Cancel, ❌ Cancel Force stop, cookie clearing, rejected-code cookie retention, retries and signup-page loop restart (21 checks) |
 | `test_code_rejected.py` | Rejected signup code restarts from the first page (5 checks) |
 | `test_page_error_restart.py` | Unknown page error visible for 10s restarts the flow (5 checks) |
 | `test_profile_human_wall.py` | 5-second checker restarts on the profile human wall (4 checks) |
@@ -319,8 +322,8 @@ The 2FA tests use the requested test key **`EHFT AKEF F5OO 5FR2`**
 - `test_menu.py` — 24/24
 - `test_create_account.py` — 8/8
 - `test_create_onboarding.py` — 11/11
-- `test_post_signup_2fa.py` — 13/13
-- `test_2fa_setup.py` — 17/17
+- `test_post_signup_2fa.py` — 12/12
+- `test_2fa_setup.py` — 12/12
 - `test_page_check.py` — 5/5
 - `test_bot_retry.py` — 24/24
 - `test_mail_autofill.py` — 10/10

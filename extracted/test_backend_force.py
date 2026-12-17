@@ -3,7 +3,7 @@
 Backend force / cancel / balance / retry test.
 
 Mocks the bridge and verifies:
-  * /balance and ❌ Cancel buttons send bot commands and render the reply
+  * 💰 Balance and ❌ Cancel buttons send bot commands and render the reply
   * Force stop sends ❌ Cancel, stops the session and clears IG cookies
   * a busy bot ("Another session is awaiting a Telegram reply") is cancelled and retried
   * an unknown bridge error clears the session + cookies and retries with a new account
@@ -124,7 +124,7 @@ async def main():
                 except Exception:
                     pass
                 sent.append(text)
-                if text == "/balance":
+                if text == "💰 Balance":
                     add_message("Balance: 12 credits")
                 elif text == "⬅️ Return to main menu":
                     add_message("Main menu.")
@@ -210,7 +210,7 @@ async def main():
 
         await popup.locator("#backendBalance").click()
         await popup.wait_for_timeout(700)
-        check("balance sends /balance", "/balance" in sent)
+        check("balance sends 💰 Balance", "💰 Balance" in sent)
         check("balance reply is rendered", "12 credits" in (await popup.locator("#backendProbe").inner_text()))
 
         await popup.locator("#backendCancel").click()

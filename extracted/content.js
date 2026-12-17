@@ -1120,8 +1120,11 @@
       }
       await setTwoFaSetupState(false);
       await persistCreate({ active: false, running: false, done: true, postSignup: false });
-      const file = await downloadAccountJson("2fa enabled");
-      UI && UI.status("✅ 2FA on" + (file ? " · saved " + file : ""), "ok");
+      const cookie = await copyAccountCookies();
+      UI && UI.status(
+        "✅ 2FA on" + (cookie ? " · Instagram cookie copied" : " · cookie copy failed"),
+        cookie ? "ok" : "warn"
+      );
       await setWindowMode(false);
 
       // 2FA can finish after a reload on the Accounts Center page, where the
@@ -1212,6 +1215,56 @@
       return ok;
     } catch (e) {
       return false;
+    }
+  };
+
+  /**
+   * Copy the signed-in Instagram cookies as one `name=value; ...` header.
+   * Content scripts cannot read httpOnly cookies, so the background supplies
+   * them and this script puts the formatted string on the clipboard.
+   */
+  const COOKIE_ORDER = [
+    "datr", "ig_did", "ps_l", "ps_n", "mid", "csrftoken",
+    "ds_user_id", "sessionid", "wd", "rur",
+  ];
+
+  const copyAccountCookies = async () => {
+    try {
+      const r = await bg("ig.getCookies");
+      const cookies = (r && r.ok && Array.isArray(r.cookies)) ? r.cookies : [];
+      const byName = new Map();
+      for (const cookie of cookies) {
+        if (!cookie || !cookie.name || cookie.value == null) continue;
+        const domain = String(cookie.domain || "");
+        if (!/^(\.)?(www\.)?instagram\.com$/.test(domain)) continue;
+        const prev = byName.get(cookie.name);
+        const better =
+          !prev ||
+          (cookie.domain === ".instagram.com" && prev.domain !== ".instagram.com") ||
+          (cookie.domain === prev.domain &&
+            (cookie.expirationDate || 0) > (prev.expirationDate || 0));
+        if (better) byName.set(cookie.name, cookie);
+      }
+      const order = (name) => {
+        const i = COOKIE_ORDER.indexOf(name);
+        return i === -1 ? COOKIE_ORDER.length : i;
+      };
+      const list = [...byName.values()].sort(
+        (a, b) => order(a.name) - order(b.name) || a.name.localeCompare(b.name)
+      );
+      const text = list.map((c) => c.name + "=" + c.value).join("; ");
+      if (!text) {
+        log("no Instagram cookies to copy");
+        return "";
+      }
+      try { await chrome.storage.local.set({ ig_account_cookie: text }); } catch (e) {}
+      const copied = await copyText(text);
+      log("account cookie " + (copied ? "copied" : "ready but copy failed") +
+        " (" + list.length + " cookies)");
+      return copied ? text : "";
+    } catch (e) {
+      log("cookie copy failed: " + (e.message || e));
+      return "";
     }
   };
 
@@ -1718,6 +1771,8 @@
     return await waitAndClickResendAction(20000);
   };
 
+  const CODE_WAIT_MS = 40000;
+
   const resendCode = async (tries = 2, force = false, stillNeeded = null) => {
     if (!force && Date.now() - lastResendAt < 10000) return false;
     await waitForResendCooldown();
@@ -1747,33 +1802,58 @@
     }
 
     if (BACKEND.active) {
-      UI && UI.codeStatus && UI.codeStatus("Asking the Telegram bot for the email code…");
-      CREATE.otpSince = Date.now();
-      // If the first email is lost, open "I didn't receive the code" and
-      // resend while the bot is still waiting for a code.
-      let otpDone = false;
-      const resendTimer = setTimeout(() => {
-        log("no bot code after 10s — clicking I didn't receive the code");
-        resendCode(1, true, () => !otpDone).catch(() => {});
-      }, 10000);
-      let r = null;
-      try {
-        r = await bg("ig.backend.emailCode");
-      } finally {
-        otpDone = true;
-        clearTimeout(resendTimer);
-        CREATE.otpSince = 0;
+      const rounds = 3;
+      for (let round = 0; round < rounds && !STATE.stop; round++) {
+        UI && UI.codeStatus && UI.codeStatus(
+          round === 0
+            ? "Asking the Telegram bot for the email code…"
+            : "No code yet — asking the bot again…"
+        );
+        CREATE.otpSince = Date.now();
+        let otpDone = false;
+        let resendBusy = false;
+        const resendForBot = (why) => {
+          if (otpDone || resendBusy) return;
+          resendBusy = true;
+          log(why);
+          resendCode(1, true, () => !otpDone)
+            .catch(() => {})
+            .finally(() => { resendBusy = false; });
+        };
+        // Ask the bot first, then request a fresh Instagram email so the bot
+        // is already watching the mailbox when the new code arrives.
+        const firstResend = setTimeout(
+          () => resendForBot("bot asked for the code — clicking resend now"),
+          3000
+        );
+        const secondResend = setTimeout(
+          () => resendForBot("no bot code after 40s — resending"),
+          CODE_WAIT_MS
+        );
+        let r = null;
+        try {
+          r = await bg("ig.backend.emailCode");
+        } catch (e) {
+          log("bot email code request failed: " + ((e && e.message) || e));
+        } finally {
+          otpDone = true;
+          clearTimeout(firstResend);
+          clearTimeout(secondResend);
+          CREATE.otpSince = 0;
+        }
+        if (CREATE.otpRestarting) CREATE.otpRestarting = false;
+        if (r && r.ok && r.code) {
+          UI && UI.codeStatus && UI.codeStatus("Code received: " + r.code);
+          return r.code;
+        }
+        log("bot did not return an email code in round " + (round + 1) + "/" + rounds);
+        if (round + 1 < rounds) {
+          UI && UI.codeStatus && UI.codeStatus("Still waiting for the code — trying again…");
+          await sleep(3000);
+        }
       }
-      if (CREATE.otpRestarting) {
-        CREATE.otpRestarting = false;
-        throw new Error("OTP timeout restart in progress");
-      }
-      if (r && r.ok && r.code) {
-        UI && UI.codeStatus && UI.codeStatus("Code received: " + r.code);
-        return r.code;
-      }
-      UI && UI.toast("Bot did not find the OTP within 90s — restarting.", "err");
-      throw new Error("Bot did not find the email OTP within 90s");
+      UI && UI.toast("Bot did not send the code — enter it manually.", "warn");
+      return await waitForManualCode(signupValue(), "email");
     }
 
     if (auto && Mail.auto) {
@@ -1784,9 +1864,9 @@
       }
 
       UI && UI.codeStatus && UI.codeStatus("Waiting for the code in " + Mail.label + "…");
-      let code = await Mail.waitForCode({ since: 0, timeout: 10000 });
+      let code = await Mail.waitForCode({ since: 0, timeout: CODE_WAIT_MS });
       for (let attempt = 0; !code && attempt < 2; attempt++) {
-        log("no code after 10s — clicking I didn't receive the code");
+        log("no code after 40s — clicking I didn't receive the code");
         const resendAt = Date.now();
         const resent = await resendCode(1, true);
         if (resent) log("confirmation code resend requested");
@@ -1795,10 +1875,10 @@
         code = await Mail.waitForCode({
           since: resent ? resendAt : 0,
           strictSince: resent,
-          timeout: 20000,
+          timeout: CODE_WAIT_MS,
         });
         if (!code && resent) {
-          code = await Mail.waitForCode({ since: 0, timeout: 5000 });
+          code = await Mail.waitForCode({ since: 0, timeout: 10000 });
         }
       }
       if (code) {
@@ -2506,16 +2586,16 @@
       let confirmed = !!BACKEND.confirmed;
       if (!twoFaDone) {
         await persistCreate({ postSignup: false });
-        const file = await downloadAccountJson("account created");
+        if (!twoFaPrompt) confirmed = await confirmBackendTask();
+        const cookie = await copyAccountCookies();
         log("account created: " + (CREATE.username || CREATE.email));
         UI && UI.status(
           "✅ Account created: " + (CREATE.username || CREATE.email) +
-            (file ? " · saved " + file : "") +
+            (cookie ? " · Instagram cookie copied" : " · cookie copy failed") +
             (twoFaPrompt ? " · 2FA setup stopped" : ""),
           twoFaPrompt ? "warn" : "ok"
         );
         await setWindowMode(false);
-        if (!twoFaPrompt) confirmed = await confirmBackendTask();
       } else {
         log("account created with 2FA: " + (CREATE.username || CREATE.email));
         UI && UI.status("✅ Account created with 2FA: " + (CREATE.username || CREATE.email), "ok");
@@ -2636,10 +2716,11 @@
     const done = await runTwoFaSetup();
     if (done === "navigating") return;
     if (!done) {
-      const file = await downloadAccountJson("account created");
+      const cookie = await copyAccountCookies();
       UI && UI.status(
         "✅ Account created: " + (CREATE.username || CREATE.email) +
-          (file ? " · saved " + file : "") + " · 2FA setup stopped",
+          (cookie ? " · Instagram cookie copied" : " · cookie copy failed") +
+          " · 2FA setup stopped",
         "warn"
       );
     }
@@ -2749,11 +2830,9 @@
 
       if (CREATE.otpSince && BACKEND.active && st && st.active &&
           Date.now() - CREATE.otpSince >= 90000) {
-        CREATE.otpSince = 0;
-        CREATE.otpRestarting = true;
-        log("page check: bot OTP timeout >90s — restarting");
-        UI && UI.status("❌ Bot did not find OTP — restarting from the start…", "err");
-        await retryCreateWithNewMail("bot OTP timeout after 90s");
+        CREATE.otpSince = Date.now();
+        log("page check: bot OTP still pending after 90s — keeping the page open");
+        UI && UI.status("⏳ Still waiting for the bot's email code…", "warn");
         return;
       }
 
