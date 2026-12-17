@@ -95,6 +95,16 @@
     });
 
   const setWindowMode = (desktop) => bg("ig.window.resize", { desktop: !!desktop });
+  const bgRetry = async (action, payload, tries = 3, delay = 4000) => {
+    let last = null;
+    for (let i = 0; i < tries; i++) {
+      last = await bg(action, payload);
+      if (last && last.ok) return last;
+      if (i + 1 < tries) await new Promise((r) => setTimeout(r, delay * (i + 1)));
+    }
+    return last;
+  };
+
 
   /* ------------------------------------------------------------------ *
    *  authenticator 2FA (TOTP)
@@ -2022,13 +2032,13 @@
           : "🔄 Backend retry — clearing session and getting a new account…",
         "warn"
       );
-      const restarted = await bg("ig.backend.restart", {
+      const restarted = await bgRetry("ig.backend.restart", {
         reason: reason || "bot wall",
         keepCookies,
-      });
+      }, 3, 5000);
       if (restarted && restarted.ok) return "navigating";
-      log("backend restart failed: " + ((restarted && restarted.error) || "unknown"));
-      UI && UI.status("❌ Backend restart failed — stopped.", "err");
+      log("backend restart failed after 3 tries: " + ((restarted && restarted.error) || "unknown"));
+      UI && UI.status("❌ Backend restart failed after 3 tries — stopped.", "err");
       await persistCreate({ active: false, running: false, paused: false, postSignup: false });
       return "stopped";
     }

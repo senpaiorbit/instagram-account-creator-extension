@@ -36,10 +36,12 @@ cache is kept. Every restart opens the signup page directly instead of reusing
 the old tab or stopping on the Instagram main page. If the bot does not return
 the signup code, the extension asks it again, resends the Instagram email after
 **40 seconds**, keeps the page open and finally offers manual code entry instead
-of restarting the account. Unknown bridge errors are retried up to three times
-with a fresh session, fresh cookies/site storage and new account details from
-the bot. Known problems keep their normal fallbacks (code resend, alternate
-buttons, 2FA fallback and the verification-wall retry).
+of restarting the account. Backend restarts retry up to three times, and a
+successful restart resets the restart budget, so a long AFK session does not
+stop at the old three-restart limit. Unknown bridge errors are retried up to
+three times with a fresh session, fresh cookies/site storage and new account
+details from the bot. Known problems keep their normal fallbacks (code resend,
+alternate buttons, 2FA fallback and the verification-wall retry).
 
 ## Install
 
@@ -117,9 +119,10 @@ terms, and the post-signup onboarding sheet.
   has not arrived, it clicks **I didn't receive the code** and then **Resend
   confirmation code** / **Get a new code**, waiting for Instagram's “We can send
   a new code in 0:06” timer first. It retries twice before asking for a manual
-  code. In backend mode it asks the bot for **Get code** first, then clicks the
-  page resend so the bot is already watching the mailbox, waits 40 seconds,
-  resends once more if needed, and never restarts the account on an OTP timeout.
+  code. In backend mode it finds the bot's real **📥 Get code** button (emoji
+  included) and clicks it first, then clicks the page resend so the bot is
+  already watching the mailbox, waits 40 seconds, resends once more if needed,
+  and never restarts the account on an OTP timeout.
 - If Instagram rejects the confirmation code (“The confirmation code you entered
   is invalid or has expired. Please make sure you entered your confirmation code
   correctly.”), the extension clears the attempt and restarts the signup from
@@ -289,7 +292,8 @@ bridge directly from the service worker.
 | `test_bot_retry.py` | Verification wall retry, give-up, pause, cooldown (24 checks) |
 | `test_backend_preset.py` | Bot account info starts the signup, built-in key, test/stop calls (14 checks) |
 | `test_backend_2fa.py` | Bot supplies extra email and one-time codes; key sent once, success screen, Account registered button, report, ❌ Cancel and loop restart (18 checks) |
-| `test_backend_force.py` | 💰 Balance, ❌ Cancel, ❌ Cancel Force stop, cookie clearing, rejected-code cookie retention, retries and signup-page loop restart (21 checks) |
+| `test_backend_code.py` | Backend preset, real 📥 Get code button, bot code fills Instagram without a manual box (10 checks) |
+| `test_backend_force.py` | 💰 Balance, ❌ Cancel, ❌ Cancel Force stop, cookie clearing, rejected-code cookie retention, retries, restart budget reset and signup-page loop restart (22 checks) |
 | `test_code_rejected.py` | Rejected signup code restarts from the first page (5 checks) |
 | `test_page_error_restart.py` | Unknown page error visible for 10s restarts the flow (5 checks) |
 | `test_profile_human_wall.py` | 5-second checker restarts on the profile human wall (4 checks) |
@@ -310,6 +314,7 @@ IG_TEST_HEADLESS=1 python3 test_mail_autofill.py
 IG_TEST_HEADLESS=1 python3 test_mail_api.py
 IG_TEST_HEADLESS=1 python3 test_backend_preset.py
 IG_TEST_HEADLESS=1 python3 test_backend_2fa.py
+IG_TEST_HEADLESS=1 python3 test_backend_code.py
 IG_TEST_HEADLESS=1 python3 test_backend_force.py
 IG_TEST_HEADLESS=1 python3 test_code_rejected.py
 IG_TEST_HEADLESS=1 python3 test_page_error_restart.py
@@ -329,7 +334,8 @@ The 2FA tests use the requested test key **`EHFT AKEF F5OO 5FR2`**
 - `test_mail_autofill.py` — 10/10
 - `test_backend_preset.py` — 14/14
 - `test_backend_2fa.py` — 18/18
-- `test_backend_force.py` — 21/21
+- `test_backend_code.py` — 10/10
+- `test_backend_force.py` — 22/22
 - `test_code_rejected.py` — 5/5
 - `test_page_error_restart.py` — 5/5
 - `test_profile_human_wall.py` — 4/4

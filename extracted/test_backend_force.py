@@ -268,6 +268,15 @@ async def main():
         kept = [c for c in await ctx.cookies() if c.get("name") == "keep_on_rejected_code"]
         check("rejected-code restart keeps Instagram cookies", bool(kept), str(kept[:1]))
 
+        await popup.evaluate("() => chrome.storage.local.set({ ig_backend_restarts: 10 })")
+        reset = await popup.evaluate(
+            """() => chrome.runtime.sendMessage({
+                action: 'ig.backend.restart',
+                reason: 'restart budget test'
+            })"""
+        )
+        check("restart budget resets instead of stopping", bool(reset and reset.get("ok")), str(reset)[:160])
+
         await popup.evaluate("() => chrome.storage.local.set({ ig_backend_loop: false })")
         off = await popup.evaluate("() => chrome.runtime.sendMessage({ action: 'ig.backend.loop' })")
         check("loop toggle can stop the loop", bool(off and off.get("ok") is False), str(off)[:160])

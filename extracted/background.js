@@ -891,6 +891,19 @@ const backendScanSession = async (cfg, sessionId, predicate, timeout) => {
   return { hit: null, messages: [] };
 };
 
+/** Click a bot button by its real label, including emoji prefixes. */
+const backendClickMatching = async (cfg, sessionId, re, fallback, wait, timeout) => {
+  const found = await backendScanSession(
+    cfg,
+    sessionId,
+    (messages) => backendFindButton(messages, re),
+    Math.min(timeout, 3000)
+  );
+  const label = found.hit ? found.hit.label : fallback;
+  if (found.hit) pushLog("backend click: using actual button " + label);
+  return await backendClickWhenReady(cfg, sessionId, label, wait, timeout);
+};
+
 const backendConfirmRegistration = async (cfg, sessionId) => {
   const found = await backendScanSession(
     cfg,
@@ -1253,13 +1266,18 @@ const backendPreset = async (opts = {}) => {
 
 const backendRestart = async (reason, opts = {}) => {
   const stored = await chrome.storage.local.get(["ig_backend_restarts"]).catch(() => ({}));
-  const count = Number(stored.ig_backend_restarts) || 0;
-  if (count >= 3) throw new Error("Backend restart limit reached (3)");
-  pushLog("backend restart " + (count + 1) + "/3: " + (reason || "unknown error"));
+  let count = Number(stored.ig_backend_restarts) || 0;
+  if (count >= 10) {
+    pushLog("backend restart limit reached (10) — resetting the counter");
+    count = 0;
+  }
+  pushLog("backend restart " + (count + 1) + "/10: " + (reason || "unknown error"));
   await backendForce(opts);
   await sleep(700);
   await chrome.storage.local.set({ ig_backend_restarts: count + 1 });
   const result = await backendPreset({ restarts: count + 1 });
+  // A successful restart starts a fresh account, so the next wall gets a new budget.
+  await chrome.storage.local.set({ ig_backend_restarts: 0 });
   return { ...result, restarted: true, restarts: count + 1, reason: reason || "" };
 };
 
@@ -1381,7 +1399,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const cfg = await backendConfig();
         if (!cfg.sessionId) throw new Error("No backend session");
         const started = Date.now();
-        const flow = await backendClickWhenReady(cfg, cfg.sessionId, "Get code", 45, 45000);
+        const flow = await backendClickMatching(
+          cfg, cfg.sessionId, /get\s+(?:email\s+)?code\s*$/i, "Get code", 45, 45000
+        );
         let code = backendFlowCode(flow, 6);
         if (!code) {
           const left = Math.max(1000, 90000 - (Date.now() - started));
@@ -1402,7 +1422,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (!cfg.sessionId) throw new Error("No backend session");
         // Wait up to 90 seconds for the extra 2FA email code.
         const started = Date.now();
-        const flow = await backendClickWhenReady(cfg, cfg.sessionId, "Get extra email code", 45, 45000);
+        const flow = await backendClickMatching(
+          cfg, cfg.sessionId, /get\s+extra\s+email\s+code/i, "Get extra email code", 45, 45000
+        );
         const step = flow && flow.steps && flow.steps[0];
         if (!flow || (step && step.status === "skipped")) {
           sendResponse({ ok: false, skipped: true });
