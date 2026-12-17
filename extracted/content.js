@@ -1446,6 +1446,7 @@
   const CREATE = {
     running: false,
     working: false,
+    workingSince: 0,
     email: "",
     mobile: "",
     useMobile: false,
@@ -1468,6 +1469,7 @@
     codeRestarting: false,
     pageRestarting: false,
     humanRestarting: false,
+    wallRestarting: false,
   };
 
   let codeWaiter = null;
@@ -2631,6 +2633,7 @@
     if (CREATE.working) return;
     STATE.stop = false;
     CREATE.working = true;
+    CREATE.workingSince = Date.now();
     try {
       return await runCreateAccountInner();
     } catch (e) {
@@ -2654,6 +2657,7 @@
       throw e;
     } finally {
       CREATE.working = false;
+      CREATE.workingSince = 0;
     }
   };
 
@@ -2661,7 +2665,7 @@
     const st = await getCreateState();
     const pending = !!(st && st.postSignup);
     if (!st || (!st.active && !pending)) return;
-    if (!st.paused && Date.now() - (st.updatedAt || 0) > 600000) {
+    if (!st.paused && !BACKEND.active && Date.now() - (st.updatedAt || 0) > 21600000) {
       await persistCreate({ active: false, running: false, postSignup: false });
       return;
     }
@@ -2761,23 +2765,35 @@
 
   let pageWatchTimer = null;
   let pageCheckBusy = false;
+  let pageCheckStartedAt = 0;
+  let lastPageCheckLogAt = 0;
   let lastPageSig = "";
   let lastPageChangeAt = Date.now();
   let pageErrorSince = 0;
   let codeRejectSince = 0;
 
   const pageSignature = () => {
-    let t = "";
-    try { t = pageText().slice(0, 200); } catch (e) {}
+    // Do not use full page text here: countdowns and live labels change every
+    // second and would keep resetting the no-progress timer.
+    let heading = "";
+    try {
+      const h = $$("h1, h2").filter(isVisible)[0];
+      heading = (h && h.innerText || "").replace(/\s+/g, " ").slice(0, 80);
+    } catch (e) {}
     const inputs = $$("input").filter(isVisible)
       .map((e) => e.type + ":" + e.name + ":" + (e.getAttribute("aria-label") || ""))
       .join(",");
-    return location.href + "|" + t + "|" + inputs;
+    return location.href + "|" + heading + "|" + inputs;
   };
 
   const pageCheck = async () => {
-    if (pageCheckBusy) return;
+    if (pageCheckBusy) {
+      if (Date.now() - pageCheckStartedAt < 600000) return;
+      log("page check: previous check stuck >10min — resetting");
+      pageCheckBusy = false;
+    }
     pageCheckBusy = true;
+    pageCheckStartedAt = Date.now();
     try {
       const sig = pageSignature();
       if (sig !== lastPageSig) {
@@ -2856,10 +2872,29 @@
         return;
       }
 
+      if (CREATE.working && CREATE.workingSince &&
+          Date.now() - CREATE.workingSince > 480000 &&
+          Date.now() - lastPageChangeAt > 300000) {
+        log("page check: flow stuck >8min — reloading to resume");
+        UI && UI.status("🔄 Page check: flow stuck — reloading to resume…", "warn");
+        setTimeout(() => location.reload(), 1000);
+        return;
+      }
+
       if (st && (st.active || st.postSignup)) {
         if (isBotWall()) {
-          await persistCreate({ active: false, running: false, paused: false, postSignup: false });
-          UI && UI.status("⚠️ Verification wall — stopped.", "err");
+          if (CREATE.agreed) {
+            await persistCreate({ active: false, running: false, paused: false, postSignup: false });
+            UI && UI.status("⚠️ Verification wall after Agree — stopped.", "err");
+            return;
+          }
+          if (!CREATE.wallRestarting) {
+            CREATE.wallRestarting = true;
+            log("page check: verification wall — retrying instead of stopping");
+            UI && UI.status("⚠️ Verification wall — retrying instead of stopping…", "warn");
+            await retryCreateWithNewMail("verification wall");
+            CREATE.wallRestarting = false;
+          }
           return;
         }
         if (!st.paused && !CREATE.working && !resumeBusy) {
@@ -2890,6 +2925,12 @@
           }
         }
         lastPageChangeAt = Date.now();
+      }
+
+      if (Date.now() - lastPageCheckLogAt > 60000) {
+        lastPageCheckLogAt = Date.now();
+        log("page check: alive (active=" + !!BACKEND.active +
+          ", working=" + CREATE.working + ", url=" + location.pathname + ")");
       }
     } catch (e) {
       log("page check failed: " + e.message);

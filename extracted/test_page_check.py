@@ -68,7 +68,7 @@ async def main():
                 email: "watchdog@example.com", fullName: "Watch Dog",
                 username: "watchdog_user", password: "Passw0rd!23",
                 autoEmail: false, attempts: 0, agreed: false, postSignup: false,
-                updatedAt: Date.now()
+                updatedAt: Date.now() - 660000
             }})"""
         )
         await page.wait_for_timeout(7500)
@@ -78,6 +78,7 @@ async def main():
         )
         check("page checker started", "page check module started (5s)" in logs)
         check("page checker resumed create", "page check: resuming create" in logs, logs[-200:])
+        check("old active state is not dropped", "page check: resuming create" in logs, logs[-200:])
         value = await page.locator('input[name="email"]').input_value()
         check("email filled after resume", value == "watchdog@example.com", value)
         check("no page errors", not errors, "; ".join(errors[:3]))

@@ -218,11 +218,18 @@ inputs. It then:
 
 - resumes an active create flow after a reload or SPA navigation;
 - resumes a 2FA setup after a reload;
-- stops on a verification wall instead of looping;
+- stops only when a verification wall appears after Agree; otherwise retries it;
 - after 30 seconds with no page change, dismisses dialogs and tries common
   primary actions (`Next`, `Continue`, `I agree`, `Agree`, `Get started`,
   `Confirm`, `Done`, `Save`);
-- guards against duplicate resumes with a busy flag.
+- ignores changing countdown/live text when measuring page changes, so a timer
+  cannot keep resetting the no-progress timer forever;
+- retries a verification wall instead of stopping the AFK flow (it still stops
+  if the wall appears after Agree);
+- reloads the page to resume if the create worker has been stuck for more than
+  8 minutes with no page change;
+- guards against duplicate resumes with a busy flag, and logs an `alive` line
+  once a minute so a stalled checker is visible in the log.
 
 The wizard loop also has broad fallbacks for email, code, password, birthday,
 name, username, terms and unknown intermediate pages.
@@ -289,7 +296,7 @@ bridge directly from the service worker.
 | `test_create_onboarding.py` | Signup → reloaded onboarding → Accounts Center 2FA (11 checks) |
 | `test_post_signup_2fa.py` | Post-signup 2FA wizard and JSON export (13 checks) |
 | `test_2fa_setup.py` | Accounts Center 2FA off → on, email reauth, cookie copy (12 checks) |
-| `test_page_check.py` | 5-second page checker resumes an active create flow (5 checks) |
+| `test_page_check.py` | 5-second page checker resumes an active create flow, including old active state (6 checks) |
 | `test_mail_autofill.py` | Temp-mail address + automatic signup code (10 checks) |
 | `test_mail_api.py` | instatempmail.com API mailbox (11 checks) |
 | `test_bot_retry.py` | Verification wall retry, give-up, pause, cooldown (24 checks) |
@@ -332,7 +339,7 @@ The 2FA tests use the requested test key **`EHFT AKEF F5OO 5FR2`**
 - `test_create_onboarding.py` — 11/11
 - `test_post_signup_2fa.py` — 12/12
 - `test_2fa_setup.py` — 12/12
-- `test_page_check.py` — 5/5
+- `test_page_check.py` — 6/6
 - `test_bot_retry.py` — 24/24
 - `test_mail_autofill.py` — 10/10
 - `test_backend_preset.py` — 14/14
