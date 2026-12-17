@@ -283,13 +283,26 @@
   <section data-pane="create" class="active">
     <div class="card">
       <div class="card-head"><h2>Create account</h2></div>
-      <div class="field">
+      <div class="field" id="emailField">
         <label class="lbl" for="suEmail">Email</label>
         <div class="row tight">
           <input type="text" id="suEmail" placeholder="you@outlook.com">
           <button class="btn btn-ghost btn-sm" id="suGenEmail" style="flex:0 0 auto" title="Get a fresh address">New</button>
         </div>
       </div>
+      <div class="field" id="mobileField">
+        <label class="lbl" for="suMobile">Mobile number (optional)</label>
+        <input type="text" id="suMobile" inputmode="numeric" placeholder="22898671602" autocomplete="off">
+        <div class="hint">Country code included, without <b>+</b>. Example: <b>22898671602</b>.</div>
+      </div>
+      <label class="checkline">
+        <input type="checkbox" id="suUseMobile">
+        <span>Sign up with the mobile number and ask me for the SMS code</span>
+      </label>
+      <label class="checkline">
+        <input type="checkbox" id="suDesktop" checked>
+        <span>Desktop mode — signup only; returns to mobile after 2FA</span>
+      </label>
       <div class="field">
         <label class="lbl" for="suName">Full name</label>
         <input type="text" id="suName" placeholder="Alex Morgan" value="Alex Morgan">

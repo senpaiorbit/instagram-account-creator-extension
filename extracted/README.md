@@ -1,7 +1,7 @@
 # Instagram Account Creator — Browser Extension
 
 Creates Instagram accounts in the browser and finishes Accounts Center 2FA:
-signup → email code → password → birthday → name → username → terms → 2FA off/on → `{username}.json`.
+signup → email code or mobile code → password → birthday → name → username → terms → 2FA off/on → `{username}.json`.
 
 A floating draggable menu works on Instagram desktop and mobile web. A 5-second
 page checker resumes after reloads and runs fallback actions when a page stops
@@ -28,13 +28,12 @@ Before each bot action the extension sends `/balance` to verify the bot is
 reachable and shows the reply in the menu. The final **✅ Account registered**
 click skips that probe because the bot is waiting for the button and a probe can
 cancel the pending registration. If the bridge answers
-“Another session is awaiting a Telegram reply”, it sends `/cancel`, stops the
-stale session and retries. **Cancel** sends `/cancel`; **Force stop** sends the
+“Another session is awaiting a Telegram reply”, it sends **❌ Cancel**, stops the
+stale session and retries. **Cancel** sends **❌ Cancel**; **Force stop** sends the
 bot **❌ Cancel** instead of `/force`, stops the session, clears Instagram and
 Accounts Center cookies/site storage, and clears all local task state. Render
-cache is kept. Every restart also opens
-**https://www.instagram.com/accounts/signup/email/** instead of reusing the old
-signup tab or stopping on the Instagram main page. If the bot cannot find the
+cache is kept. Every restart opens the signup page directly instead of reusing
+the old tab or stopping on the Instagram main page. If the bot cannot find the
 signup OTP within **90 seconds**, the extension sends **❌ Cancel** to return the
 bot to its menu and restarts the account. Unknown bridge errors are retried up
 to three times with a fresh session, fresh cookies/site storage and new account
@@ -54,15 +53,27 @@ alternate buttons, 2FA fallback and the verification-wall retry).
 
 ## Quick start
 
-1. Open `https://www.instagram.com/` in a tab.
-2. Click the extension icon → **Create** tab.
-3. Set the signup email, name, optional username/password, retries and wall mode.
-4. Press **Create account now** (or **➕ Create account** in the floating menu).
+1. Click the extension icon → **Create** tab.
+2. Set the signup email, or enter a mobile number with the country code and no `+` (example `22898671602`), then tick **Sign up with the mobile number**.
+3. Choose **Desktop mode** for a wide window during signup. It returns to the mobile-sized window after 2FA setup finishes.
+4. Set the name, optional username/password, retries and wall mode.
+5. Press **Create account now** (or **➕ Create account** in the floating menu).
 
-The extension opens `instagram.com/accounts/signup/email/` and drives the real
-wizard. **Custom** is the default: type your own address and the floating menu
-asks for the email code once. Automatic services mint an address and fill the
-code themselves.
+The extension opens the signup page directly, with no stop on the Instagram
+main page:
+
+- **Both modes** → `https://www.instagram.com/accounts/signup/email/`
+
+`pagemode.js` detects the current page as mobile or desktop from the window
+width, mobile host and user agent. It exposes `window.IGPageMode` to the content
+script, so the URL and the form handling follow the actual page.
+
+The newer one-page **“Get started on Instagram with a Meta Account”** form is
+supported on both layouts. It fills the unlabeled email field, password,
+Month / Day / Year dropdowns, full name and username, then clicks **Submit**.
+The older multi-step wizard still works and tries **Confirm**, **Send code**,
+**Continue**, and **Next** buttons. Automatic services mint an address and fill
+the email code themselves.
 
 ## Floating menu
 
@@ -73,6 +84,7 @@ break it. It opens with one tap and stays open while its buttons are used.
 |------|--------|
 | **➕ Create account** | Run the real Instagram signup |
 | **⏹ Stop create** | Stop the current signup or cooldown |
+| **🖥️ Desktop mode** | Toggle the wide signup window; returns to mobile after 2FA |
 | **Mail service** | Pick the verification inbox (automatic or custom) |
 | **2FA** | Live code, **Auto setup**, **Capture**, **Save JSON**, **Copy code**, **Copy key** |
 | **📊 Status** | Create/2FA state, verification wall, email and username |
@@ -232,7 +244,7 @@ It shows the captured `code`, `code_2fa` and `one_time_code`. The bot often send
 for the later code instead of stopping at the first reply. After 2FA the extension
 does not guess the button text: it reads the bot message, clicks the real
 **✅ Account registered** button, and waits for the report confirmation.
-**Balance** sends `/balance`, **Cancel** sends `/cancel`, and **Force stop all**
+**Balance** sends `/balance`, **Cancel** sends **❌ Cancel**, and **Force stop all**
 sends **❌ Cancel**, stops the session, clears cookies/site storage and resets
 local task state. It never sends `/force` and keeps the render cache.
 **Loop** (on by default) sends **❌ Cancel** to return the bot to its menu, stops
@@ -266,7 +278,7 @@ bridge directly from the service worker.
 | `test_bot_retry.py` | Verification wall retry, give-up, pause, cooldown (24 checks) |
 | `test_backend_preset.py` | Bot account info starts the signup, built-in key, test/stop calls (14 checks) |
 | `test_backend_2fa.py` | Bot supplies extra email and one-time codes; key sent once, success screen, Account registered button, report, ❌ Cancel and loop restart (18 checks) |
-| `test_backend_force.py` | `/balance`, `/cancel`, ❌ Cancel Force stop, cookie clearing, rejected-code cookie retention, retries and signup-page loop restart (21 checks) |
+| `test_backend_force.py` | `/balance`, ❌ Cancel, ❌ Cancel Force stop, cookie clearing, rejected-code cookie retention, retries and signup-page loop restart (21 checks) |
 | `test_code_rejected.py` | Rejected signup code restarts from the first page (5 checks) |
 | `test_page_error_restart.py` | Unknown page error visible for 10s restarts the flow (5 checks) |
 | `test_profile_human_wall.py` | 5-second checker restarts on the profile human wall (4 checks) |

@@ -94,6 +94,8 @@
       }
     });
 
+  const setWindowMode = (desktop) => bg("ig.window.resize", { desktop: !!desktop });
+
   /* ------------------------------------------------------------------ *
    *  authenticator 2FA (TOTP)
    * ------------------------------------------------------------------ */
@@ -445,6 +447,7 @@
       fullName,
       password: CREATE.password || STATE.password || meta.ig_password || meta.ig_signup_pass || "",
       email: CREATE.email || Mail.email || "",
+      mobile: CREATE.mobile || "",
       userId,
       twoFactorSecret: secret,
       twoFactorDigits: params.digits || 6,
@@ -999,12 +1002,14 @@
           await persistCreate({ postSignup: false });
           UI && UI.status("2FA setup stopped — finish it on the page.", "err");
         }
+        await setWindowMode(false);
         return false;
       }
       await setTwoFaSetupState(false);
       await persistCreate({ active: false, running: false, done: true, postSignup: false });
       const file = await downloadAccountJson("2fa enabled");
       UI && UI.status("✅ 2FA on" + (file ? " · saved " + file : ""), "ok");
+      await setWindowMode(false);
 
       // 2FA can finish after a reload on the Accounts Center page, where the
       // signup loop is no longer running. Start the next account from here too.
@@ -1250,13 +1255,26 @@
    *  create account (in-browser signup)
    * ------------------------------------------------------------------ */
 
-  const SIGNUP_URL = "https://www.instagram.com/accounts/signup/email/";
+  const onSignupPage = () =>
+    window.IGPageMode
+      ? window.IGPageMode.isSignupUrl()
+      : /\/accounts\/(signup|emailsignup)(\/|$|\?)/.test(location.pathname);
+
+  const signupUrl = () => {
+    if (window.IGPageMode) return window.IGPageMode.signupUrl();
+    return "https://www.instagram.com/accounts/signup/email/";
+  };
   const SIGNUP_BIRTHDAY_ISO = "1993-05-15";
 
   const CREATE = {
     running: false,
     working: false,
     email: "",
+    mobile: "",
+    useMobile: false,
+    desktopMode: true,
+    metaSubmitted: false,
+    metaSubmittedAt: 0,
     fullName: "Alex Morgan",
     username: "",
     password: "",
@@ -1309,6 +1327,9 @@
     return a[randInt(a.length)] + b[randInt(b.length)] + String(100 + randInt(900));
   };
 
+  const signupValue = () => (CREATE.useMobile ? CREATE.mobile : CREATE.email);
+  const signupKind = () => (CREATE.useMobile ? "mobile" : "email");
+
   const typeIntoEl = async (el, value) => {
     if (!el) return false;
     try { el.scrollIntoView({ block: "center" }); } catch (e) {}
@@ -1324,12 +1345,20 @@
   const findEmailInput = () => {
     const sels = [
       'input[type="email"]',
+      'input[type="tel"]',
       'input[name="email"]',
+      'input[name="phone_number"]',
+      'input[name="phoneNumber"]',
       'input[name="emailOrPhone"]',
+      'input[name="emailOrMobile"]',
       'input[autocomplete="email"]',
       'input[aria-label*="email" i]',
       'input[placeholder*="email" i]',
       'input[aria-label*="mobile" i]',
+      'input[aria-label*="phone" i]',
+      'input[placeholder*="phone" i]',
+      'input[placeholder*="Mobile number or email" i]',
+      'input[aria-label*="Mobile number or email" i]',
     ];
     for (const sel of sels) {
       const el = $$(sel).find(isVisible);
@@ -1357,6 +1386,8 @@
     const sels = [
       'input[name="email_confirmation_code"]',
       'input[name="confirmation_code"]',
+      'input[name*="sms"]',
+      'input[name*="code"]',
       'input[autocomplete="one-time-code"]',
       'input[aria-label*="confirmation" i]',
       'input[placeholder*="confirmation" i]',
@@ -1367,7 +1398,14 @@
       const el = $(s);
       if (el && isVisible(el)) return el;
     }
-    return null;
+    const inputs = $$("input").filter(isVisible);
+    return inputs.find((i) =>
+      i.maxLength === 6 || i.maxLength === 8 ||
+      String(i.inputMode || "").toLowerCase() === "numeric" ||
+      /one-time|code|confirmation/i.test(
+        [i.autocomplete, i.name, i.getAttribute("aria-label"), i.placeholder].join(" ")
+      )
+    ) || null;
   };
 
   const codeRejected = () =>
@@ -1387,7 +1425,7 @@
   };
 
   /** Manual code box: used when the mail service is "custom". */
-  const waitForManualCode = (email) =>
+  const waitForManualCode = (email, kind = "email") =>
     new Promise((resolve) => {
       let done = false;
       const finish = (v) => {
@@ -1398,8 +1436,8 @@
         resolve((v || "").replace(/\D/g, "").slice(0, 8));
       };
       codeWaiter = finish;
-      if (UI && UI.showCode) UI.showCode(email);
-      log("waiting for the email code (type it in the menu)");
+      if (UI && UI.showCode) UI.showCode(email, kind);
+      log("waiting for the " + kind + " code (type it in the menu)");
       setTimeout(() => finish(""), 300000);
     });
 
@@ -1409,6 +1447,8 @@
     "Resend confirmation code",
     "Resend code",
     "Resend email",
+    "Resend SMS",
+    "Send SMS",
     "Resend",
   ];
 
@@ -1499,6 +1539,12 @@
    * user when the service is "custom" (auto-fill is off there on purpose).
    */
   const waitForSignupCode = async (email, auto) => {
+    if (CREATE.useMobile) {
+      log("requesting a mobile code");
+      await resendCode();
+      return await waitForManualCode(CREATE.mobile, "mobile");
+    }
+
     if (BACKEND.active) {
       UI && UI.codeStatus && UI.codeStatus("Asking the Telegram bot for the email code…");
       CREATE.otpSince = Date.now();
@@ -1540,9 +1586,9 @@
     } else {
       log("requesting a confirmation code resend");
       await resendCode();
-      return await waitForManualCode(email);
+      return await waitForManualCode(email, "email");
     }
-    return await waitForManualCode(email);
+    return await waitForManualCode(email, "email");
   };
 
   /** How many signups to try before giving up (Settings → 5 by default). */
@@ -1688,11 +1734,13 @@
     await wipeAccountData({ keepCookies });
 
     let fresh = "";
-    try {
-      await Mail.init();
-      if (Mail.auto) fresh = await Mail.newBox();
-    } catch (e) {
-      log("new address failed: " + e.message);
+    if (!CREATE.useMobile) {
+      try {
+        await Mail.init();
+        if (Mail.auto) fresh = await Mail.newBox();
+      } catch (e) {
+        log("new address failed: " + e.message);
+      }
     }
     if (fresh) {
       CREATE.email = fresh;
@@ -1700,6 +1748,8 @@
     }
     CREATE.code = "";
     CREATE.codeTried = false;
+    CREATE.metaSubmitted = false;
+    CREATE.metaSubmittedAt = 0;
     CREATE.errorSince = 0;
     CREATE.agreed = false;
     CREATE.postSignup = false;
@@ -1709,6 +1759,9 @@
       running: true,
       attempts: CREATE.attempts,
       email: CREATE.email,
+      mobile: CREATE.mobile,
+      useMobile: CREATE.useMobile,
+      desktopMode: CREATE.desktopMode,
       username: CREATE.username,
       password: CREATE.password,
       fullName: CREATE.fullName,
@@ -1717,8 +1770,8 @@
       postSignup: false,
     });
 
-    log("retrying signup with " + (CREATE.email || "the same address"));
-    location.href = SIGNUP_URL;
+    log("retrying signup with " + (signupValue() || "the same address"));
+    location.href = signupUrl();
     return "navigating";
   };
 
@@ -1737,25 +1790,167 @@
     return false;
   };
 
+  const isTextField = (el) => {
+    const type = String(el.getAttribute("type") || "text").toLowerCase();
+    return !["password", "hidden", "checkbox", "radio", "submit", "button", "search"].includes(type);
+  };
+
+  const metaFormInputs = () => {
+    const inputs = $$("input").filter(isVisible);
+    const pw = inputs.findIndex((el) => String(el.type || "").toLowerCase() === "password");
+    const before = pw >= 0 ? inputs.slice(0, pw).filter(isTextField) : [];
+    const after = pw >= 0 ? inputs.slice(pw + 1) : [];
+    return {
+      email: before[0] || null,
+      name: after.find(isTextField) || null,
+      username: after.find((el) => /username/i.test(el.getAttribute("aria-label") || "") || String(el.type || "").toLowerCase() === "search") || null,
+    };
+  };
+
+  const isMetaSignupPage = () => {
+    const t = pageText();
+    if (!$$('input[type="password"]').find(isVisible)) return false;
+    const form = metaFormInputs();
+    const hasDob = $$("select").filter(isVisible).length >= 3 ||
+      $$('[aria-haspopup="listbox"]').filter(isVisible).length >= 3 ||
+      !!$('input[type="date"]');
+    const hasName = !!form.name || !!$('input[name="full_name"], input[name="fullName"], input[name="name"], input[aria-label="Full name" i], input[placeholder*="Full name" i]');
+    const hasUser = !!form.username || !!$('input[name="username"], input[name="userName"], input[aria-label*="username" i], input[placeholder*="Username" i]');
+    return /get started on instagram with a meta account|a meta account lets you access/i.test(t) ||
+      (/mobile number or email address/i.test(t) && /date of birth/i.test(t)) ||
+      (hasDob && hasName && hasUser);
+  };
+
+  const setSelectValue = (el, wanted) => {
+    if (!el || !el.options) return false;
+    const match = [...el.options].find((o) => {
+      const text = String(o.textContent || "").trim().toLowerCase();
+      const val = String(o.value || "").trim().toLowerCase();
+      return wanted.some((w) => text === w.toLowerCase() || val === w.toLowerCase());
+    });
+    if (!match) return false;
+    el.value = match.value;
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;
+  };
+
+  const fillMetaBirthday = async () => {
+    const selects = $$("select").filter(isVisible);
+    for (const el of selects) {
+      const opts = [...el.options].map((o) => String(o.textContent || "").trim().toLowerCase());
+      if (opts.some((x) => /^(january|february|march|april|may|june|july|august|september|october|november|december)$/.test(x))) {
+        setSelectValue(el, ["May", "05", "5"]);
+      } else if (opts.some((x) => /^19\d\d$/.test(x))) {
+        setSelectValue(el, ["1993"]);
+      } else if (opts.some((x) => /^(1|15|31)$/.test(x))) {
+        setSelectValue(el, ["15"]);
+      }
+    }
+
+    // React-style date pickers use combobox buttons instead of <select>.
+    if (selects.length < 3) {
+      for (const part of [
+        { re: /month/i, value: "May" },
+        { re: /day/i, value: "15" },
+        { re: /year/i, value: "1993" },
+      ]) {
+        const el = $$('[role="combobox"], [aria-haspopup="listbox"]').filter(isVisible)
+          .find((x) => part.re.test(x.getAttribute("aria-label") || x.textContent || ""));
+        if (!el) continue;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          await clickEl(el, 500);
+          await sleep(400);
+          const option = $$('[role="option"]').filter(isVisible)
+            .find((o) => norm(o.innerText || o.textContent) === norm(part.value));
+          if (!option) continue;
+          try { option.click(); } catch (e) {}
+          await sleep(600);
+          if (norm(el.innerText || el.textContent).includes(norm(part.value))) break;
+        }
+      }
+    }
+    await sleep(250);
+  };
+
+  const fillMetaSignup = async () => {
+    const form = metaFormInputs();
+    const emailEl = findEmailInput() || form.email;
+    if (emailEl) await typeIntoEl(emailEl, signupValue());
+
+    const pws = $$('input[name="password"], input[type="password"]').filter(isVisible);
+    if (pws.length) {
+      if (!CREATE.password) CREATE.password = randomPassword();
+      for (const pw of pws) await typeIntoEl(pw, CREATE.password);
+    }
+
+    await fillMetaBirthday();
+
+    const nameEl = $('input[name="full_name"], input[name="fullName"], input[name="name"], input[aria-label="Full name" i], input[aria-label="Name" i], input[placeholder*="Full name" i]') || form.name;
+    if (nameEl && isVisible(nameEl)) await typeIntoEl(nameEl, CREATE.fullName || "Alex Morgan");
+
+    const uname = $('input[name="username"], input[name="userName"], input[aria-label*="username" i], input[placeholder*="Username" i]') || form.username;
+    if (uname && isVisible(uname)) {
+      const want = (CREATE.username || "").trim() || randomUsername();
+      await typeIntoEl(uname, want);
+      CREATE.username = (uname.value || "").trim() || want;
+    }
+    await sleep(300);
+  };
+
+  const submitMetaSignup = async () => {
+    for (const label of ["Submit", "Sign up", "Create account", "Continue", "Next"]) {
+      if (await clickText(label, 3500, { exact: true })) return true;
+    }
+    const btn = $$('button[type="submit"], input[type="submit"]').find(isVisible);
+    if (btn) { await clickEl(btn, 800); return true; }
+    return false;
+  };
+
+  const clickSignupAction = async (wait = 2500) => {
+    for (const label of [
+      "Next", "Continue", "Sign up", "Send code", "Send confirmation code",
+      "Confirm", "Submit", "Verify",
+    ]) {
+      if (await clickText(label, wait, { exact: true })) return true;
+    }
+    return false;
+  };
+
   const doCreateAccount = async () => {
     if (CREATE.running) return false;
     CREATE.running = true;
     try {
-      if (!location.href.includes("/accounts/signup")) {
+      if (!onSignupPage()) {
         await persistCreate({ active: true, running: true });
-        location.href = SIGNUP_URL;
+        location.href = signupUrl();
         return "navigating";
       }
 
       await sleep(1200);
-      log("create account: " + CREATE.email + (CREATE.autoEmail ? " (auto email)" : ""));
+      const mode = window.IGPageMode ? window.IGPageMode.detect() : null;
+      log("page mode: " + (mode ? mode.mode + " (" + mode.reason + ", " + mode.width + "px)" : "unknown"));
+      log("create account: " + signupValue() + (CREATE.useMobile ? " (mobile)" : CREATE.autoEmail ? " (auto email)" : ""));
 
-      const emailEl = findEmailInput();
+      const meta = isMetaSignupPage();
+      if (!meta && CREATE.useMobile && /sign up with mobile number/i.test(pageText())) {
+        log("mobile signup: switching from email to mobile number");
+        await clickText("Sign up with mobile number", 3000);
+        await sleep(1500);
+      }
+      if (meta) {
+        log("meta one-page signup detected — filling all fields");
+        await fillMetaSignup();
+        CREATE.metaSubmitted = await submitMetaSignup();
+        CREATE.metaSubmittedAt = Date.now();
+        await persistCreate({ metaSubmitted: CREATE.metaSubmitted });
+        await sleep(2500);
+      }
+
+      const emailEl = meta ? null : findEmailInput();
       if (emailEl && isVisible(emailEl)) {
-        await typeIntoEl(emailEl, CREATE.email);
+        await typeIntoEl(emailEl, signupValue());
         await sleep(300);
-        const clicked = (await clickText("Next", 2500, { exact: true })) ||
-          (await clickText("Sign up", 2500, { exact: true }));
+        const clicked = await clickSignupAction(2500);
         if (!clicked) pressEnter(emailEl);
         await sleep(1500);
       }
@@ -1766,6 +1961,23 @@
           return "stopped";
         }
         const low = pageText();
+        if (isMetaSignupPage()) {
+          if (!CREATE.metaSubmitted || Date.now() - CREATE.metaSubmittedAt > 10000) {
+            if (/username.*(?:not available|taken|isn.t available)|user name.*(?:taken|not available)/i.test(low)) {
+              CREATE.username = randomUsername();
+              log("meta signup: username taken — trying " + CREATE.username);
+            }
+            log("meta signup page still open — filling and submitting again");
+            await fillMetaSignup();
+            CREATE.metaSubmitted = await submitMetaSignup();
+            CREATE.metaSubmittedAt = Date.now();
+            await persistCreate({ metaSubmitted: CREATE.metaSubmitted });
+            await sleep(2500);
+          } else {
+            await sleep(1500);
+          }
+          continue;
+        }
         if (codeRejected()) {
           if (CREATE.codeRestarting) return "navigating";
           CREATE.codeRestarting = true;
@@ -1832,13 +2044,12 @@
         // The signup email page can render after the initial 1.2s check.
         const emailInput = findEmailInput();
         if (emailInput && isVisible(emailInput)) {
-          if ((emailInput.value || "").trim() !== CREATE.email) {
-            log("filling signup email");
-            await typeIntoEl(emailInput, CREATE.email);
+          if ((emailInput.value || "").trim() !== signupValue()) {
+            log("filling signup " + signupKind());
+            await typeIntoEl(emailInput, signupValue());
             await sleep(300);
           }
-          const clicked = (await clickText("Next", 2500, { exact: true })) ||
-            (await clickText("Sign up", 2500, { exact: true }));
+          const clicked = await clickSignupAction(2500);
           if (!clicked) pressEnter(emailInput);
           await sleep(1500);
           continue;
@@ -1869,7 +2080,7 @@
           }
           const code = CREATE.code && CREATE.code.length >= 4
             ? CREATE.code
-            : await waitForSignupCode(CREATE.email, CREATE.autoEmail);
+            : await waitForSignupCode(signupValue(), CREATE.autoEmail);
           if (!code) { log("no confirmation code supplied"); return false; }
           CREATE.code = "";
           CREATE.codeTried = true;
@@ -2036,6 +2247,7 @@
   };
 
   const runCreateAccountInner = async () => {
+    if (CREATE.desktopMode) await setWindowMode(true);
     const prev = await getCreateState();
     if (prev && prev.finishedAt) {
       if (!(await waitCooldown(prev.finishedAt, "the next signup"))) return;
@@ -2080,6 +2292,7 @@
             (twoFaPrompt ? " · 2FA setup stopped" : ""),
           twoFaPrompt ? "warn" : "ok"
         );
+        await setWindowMode(false);
         if (!twoFaPrompt) confirmed = await confirmBackendTask();
       } else {
         log("account created with 2FA: " + (CREATE.username || CREATE.email));
@@ -2097,6 +2310,7 @@
       }
     } else {
       await persistCreate({ active: false, running: false });
+      await setWindowMode(false);
       UI && UI.status("Create account stopped — check the page.", "err");
     }
   };
@@ -2141,10 +2355,15 @@
     }
     Object.assign(CREATE, {
       email: st.email || "",
+      mobile: st.mobile || "",
+      useMobile: !!st.useMobile,
+      desktopMode: st.desktopMode !== false,
       fullName: st.fullName || "Alex Morgan",
       username: st.username || "",
       password: st.password || "",
       codeTried: !!st.codeTried,
+      metaSubmitted: false,
+      metaSubmittedAt: 0,
       autoEmail: !!st.autoEmail,
       attempts: st.attempts || 0,
       agreed: !!st.agreed,
@@ -2153,8 +2372,8 @@
 
     if (onAccountsCenter()) return;
 
-    if (st.active && location.href.includes("/accounts/signup")) {
-      log("resuming account creation for " + CREATE.email);
+    if (st.active && onSignupPage()) {
+      log("resuming account creation for " + signupValue());
       if (st.paused) await persistCreate({ paused: false, running: true });
       await sleep(800);
       runCreateAccount();
@@ -2319,10 +2538,10 @@
       if (st && st.active && !st.postSignup && BACKEND.active &&
           !CREATE.working && !resumeBusy && !TWOFA_SETUP.running &&
           !TWOFA_SETUP.finishing && onMainInstagram() &&
-          !/\/accounts\/signup/.test(location.pathname)) {
+          !onSignupPage()) {
         log("page check: Instagram main page — opening signup email");
         UI && UI.status("Opening the signup page…", "warn");
-        location.href = SIGNUP_URL;
+        location.href = signupUrl();
         return;
       }
 
@@ -2646,6 +2865,9 @@
       <button class="item danger" id="btn-stop" type="button">
         <span class="ico">⏹</span><span class="lbl">Stop create</span>
       </button>
+      <button class="item" id="btn-desktop" type="button">
+        <span class="ico">🖥️</span><span class="lbl">Desktop mode</span><span class="tag" id="tag-desktop">ON</span>
+      </button>
       <div class="divider"></div>
       <div class="sec">
         <div class="seclabel">Backend preset <span class="pill off" id="backend-pill">idle</span></div>
@@ -2771,8 +2993,9 @@
     const codebox = byId("codebox");
     const codeinput = byId("codeinput");
 
-    const showCode = (email) => {
-      byId("codelabel").textContent = "Enter the code sent to " + (email || "your email");
+    const showCode = (email, kind = "email") => {
+      const label = kind === "mobile" ? "mobile number" : "email";
+      byId("codelabel").textContent = "Enter the code sent to " + (email || "your " + label);
       codebox.hidden = false;
       setOpen(true);
       setTimeout(() => { try { codeinput.focus(); } catch (e) {} }, 200);
@@ -2974,23 +3197,48 @@
       });
     };
 
+    const renderDesktopMode = async () => {
+      const r = await chrome.storage.local.get(["ig_desktop_mode"]).catch(() => ({}));
+      const on = r.ig_desktop_mode !== false;
+      const btn = byId("btn-desktop");
+      const tag = byId("tag-desktop");
+      if (btn) btn.className = "item " + (on ? "on" : "off");
+      if (tag) tag.textContent = on ? "ON" : "OFF";
+      CREATE.desktopMode = on;
+    };
+
+    on("btn-desktop", async () => {
+      const r = await chrome.storage.local.get(["ig_desktop_mode"]).catch(() => ({}));
+      const next = r.ig_desktop_mode === false;
+      await chrome.storage.local.set({ ig_desktop_mode: next });
+      CREATE.desktopMode = next;
+      await setWindowMode(next);
+      await renderDesktopMode();
+      toast(next ? "Desktop mode on for signup." : "Mobile window mode on.", "warn");
+    });
+
     on("btn-create", async () => {
       BACKEND.active = false;
       try { await chrome.storage.local.set({ ig_backend_assist: false }); } catch (e) {}
-      const r = await chrome.storage.local.get(["ig_signup_email", "ig_signup_name", "ig_signup_user", "ig_signup_pass", "ig_signup_auto"]);
+      const r = await chrome.storage.local.get(["ig_signup_email", "ig_signup_mobile", "ig_signup_use_mobile", "ig_desktop_mode", "ig_signup_name", "ig_signup_user", "ig_signup_pass", "ig_signup_auto"]);
       await Mail.init();
       await TwoFA.init();
       CREATE.email = (r.ig_signup_email || "").trim();
+      CREATE.mobile = String(r.ig_signup_mobile || "").replace(/\D/g, "");
+      CREATE.useMobile = !!r.ig_signup_use_mobile && !!CREATE.mobile;
+      CREATE.desktopMode = r.ig_desktop_mode !== false;
       CREATE.fullName = (r.ig_signup_name || "Alex Morgan").trim();
       CREATE.username = (r.ig_signup_user || "").trim();
       CREATE.password = (r.ig_signup_pass || "").trim() || randomPassword();
       CREATE.codeTried = false;
-      CREATE.autoEmail = Mail.auto && (!!r.ig_signup_auto || !CREATE.email);
+      CREATE.metaSubmitted = false;
+      CREATE.metaSubmittedAt = 0;
+      CREATE.autoEmail = !CREATE.useMobile && Mail.auto && (!!r.ig_signup_auto || !CREATE.email);
       CREATE.attempts = 0;
       CREATE.agreed = false;
       CREATE.postSignup = false;
 
-      if (Mail.auto && CREATE.autoEmail) {
+      if (!CREATE.useMobile && Mail.auto && CREATE.autoEmail) {
         toast("Getting a fresh address from " + Mail.label + "…", "warn");
         const fresh = await Mail.newBox();
         if (fresh) {
@@ -3000,7 +3248,7 @@
         renderMail();
       }
 
-      if (!CREATE.email) {
+      if (!CREATE.email && !CREATE.useMobile) {
         toast("Set a signup email in Settings, or pick a mail service.", "err");
         return;
       }
@@ -3009,12 +3257,16 @@
         active: true,
         running: true,
         email: CREATE.email,
+        mobile: CREATE.mobile,
+        useMobile: CREATE.useMobile,
+        desktopMode: CREATE.desktopMode,
         fullName: CREATE.fullName,
         username: CREATE.username,
         password: CREATE.password,
         autoEmail: CREATE.autoEmail,
       });
-      toast("Creating " + CREATE.email + "…", "ok");
+      await setWindowMode(CREATE.desktopMode);
+      toast("Creating " + signupValue() + "…", "ok");
       runCreateAccount();
     });
 
@@ -3023,6 +3275,7 @@
       BACKEND.active = false;
       try { await chrome.storage.local.set({ ig_backend_assist: false }); } catch (e) {}
       await persistCreate({ active: false, running: false, paused: false, postSignup: false });
+      await setWindowMode(false);
       toast("Create stopped.", "warn");
     });
 
@@ -3054,6 +3307,7 @@
         if (area === "local" && (changes.ig_backend_last || changes.ig_backend_probe || changes.ig_backend_loop)) {
           renderBackend();
         }
+        if (area === "local" && changes.ig_desktop_mode) renderDesktopMode();
       });
     } catch (e) {}
 
@@ -3067,7 +3321,7 @@
     });
 
     on("backend-cancel", async () => {
-      foot.textContent = "Sending /cancel to the bot…";
+      foot.textContent = "Sending ❌ Cancel to the bot…";
       const r = await bg("ig.backend.cancel");
       await renderBackend();
       toast(r && r.ok
@@ -3215,7 +3469,9 @@
         "\nPost-signup: " + !!(st && st.postSignup) +
         "\n2FA: " + (TWOFA_SETUP.running ? "running" : "idle") +
         "\nVerification wall: " + (detectHumanCheck() ? "YES" : "no") +
+        "\nPage mode: " + (window.IGPageMode ? window.IGPageMode.detect().mode : "unknown") +
         "\nEmail: " + (CREATE.email || Mail.email || "not set") +
+        "\nMobile: " + (CREATE.mobile || "not set") +
         "\nUsername: " + (CREATE.username || STATE.username || "auto"),
         "ok"
       );
@@ -3232,6 +3488,7 @@
 
     renderStatus();
     renderMail();
+    renderDesktopMode();
     setInterval(() => { if (open) renderTotp(); }, 1000);
     log("mod menu injected (shadow DOM)");
   };
@@ -3290,12 +3547,18 @@
         BACKEND.confirmed = false;
         STATE.stop = false;
         CREATE.email = String(account.email || "").trim();
+        CREATE.mobile = "";
+        CREATE.useMobile = false;
+        const dm = await chrome.storage.local.get(["ig_desktop_mode"]);
+        CREATE.desktopMode = dm.ig_desktop_mode !== false;
         CREATE.fullName = String(account.fullName || "Alex Morgan").trim();
         CREATE.username = String(account.username || "").trim();
         CREATE.password = String(account.password || "").trim() || randomPassword();
         CREATE.autoEmail = false;
         CREATE.code = "";
         CREATE.codeTried = false;
+        CREATE.metaSubmitted = false;
+        CREATE.metaSubmittedAt = 0;
         CREATE.errorSince = 0;
         CREATE.otpSince = 0;
         CREATE.otpRestarting = false;
@@ -3331,6 +3594,7 @@
           postSignup: false,
           attempts: CREATE.attempts,
         });
+        await setWindowMode(CREATE.desktopMode);
         sendResponse({ ok: true, email: CREATE.email, username: CREATE.username });
         let waits = 0;
         const kick = () => {
@@ -3350,28 +3614,36 @@
         BACKEND.active = false;
         try { await chrome.storage.local.set({ ig_backend_assist: false }); } catch (e) {}
         CREATE.email = (msg.email || "").trim();
+        CREATE.mobile = String(msg.mobile || "").replace(/\D/g, "");
+        CREATE.useMobile = !!msg.useMobile && !!CREATE.mobile;
+        CREATE.desktopMode = msg.desktopMode !== false;
         CREATE.fullName = (msg.fullName || "Alex Morgan").trim();
         CREATE.username = (msg.username || "").trim();
         CREATE.password = (msg.password || "").trim() || randomPassword();
-        CREATE.autoEmail = !!msg.autoEmail;
+        CREATE.autoEmail = !CREATE.useMobile && !!msg.autoEmail;
         CREATE.code = (msg.code || "").trim();
         CREATE.codeTried = false;
+        CREATE.metaSubmitted = false;
+        CREATE.metaSubmittedAt = 0;
         CREATE.agreed = false;
         CREATE.postSignup = false;
 
         await Mail.init();
         await TwoFA.init();
-        if (Mail.auto && CREATE.autoEmail) {
+        if (!CREATE.useMobile && Mail.auto && CREATE.autoEmail) {
           const fresh = await Mail.newBox();
           if (fresh) CREATE.email = fresh;
         }
-        if (!CREATE.email) {
-          sendResponse({ ok: false, error: "no signup email" });
+        if (!CREATE.email && !CREATE.useMobile) {
+          sendResponse({ ok: false, error: "no signup email or mobile" });
           return;
         }
 
         await chrome.storage.local.set({
           ig_signup_email: CREATE.email,
+          ig_signup_mobile: CREATE.mobile,
+          ig_signup_use_mobile: CREATE.useMobile,
+          ig_desktop_mode: CREATE.desktopMode,
           ig_signup_name: CREATE.fullName,
           ig_signup_user: CREATE.username,
           ig_signup_pass: CREATE.password,
@@ -3381,6 +3653,9 @@
           active: true,
           running: true,
           email: CREATE.email,
+          mobile: CREATE.mobile,
+          useMobile: CREATE.useMobile,
+          desktopMode: CREATE.desktopMode,
           fullName: CREATE.fullName,
           username: CREATE.username,
           password: CREATE.password,
@@ -3389,7 +3664,8 @@
           agreed: false,
           postSignup: false,
         });
-        sendResponse({ ok: true, email: CREATE.email, username: CREATE.username });
+        await setWindowMode(CREATE.desktopMode);
+        sendResponse({ ok: true, email: CREATE.email, mobile: CREATE.mobile, username: CREATE.username });
         runCreateAccount();
       })();
       return true;

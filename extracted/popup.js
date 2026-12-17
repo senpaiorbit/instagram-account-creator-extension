@@ -306,16 +306,18 @@ $("twofaSave").addEventListener("click", async () => {
 
 /* ---------------- page helpers ---------------- */
 
+const directSignupUrl = () => "https://www.instagram.com/accounts/signup/email/";
+
 const ensureInstagramTab = async () => {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tab && tab.url && tab.url.includes("instagram.com")) return tab;
+  if (tab && tab.url && tab.url.includes("instagram.com") && !tab.url.includes("accountscenter.instagram.com")) return tab;
   const all = await chrome.tabs.query({ url: ["https://www.instagram.com/*", "https://instagram.com/*"] });
   if (all.length) {
     await chrome.tabs.update(all[0].id, { active: true });
     return all[0];
   }
-  const created = await chrome.tabs.create({ url: "https://www.instagram.com/" });
-  log("Opened a new instagram.com tab.");
+  const created = await chrome.tabs.create({ url: directSignupUrl() });
+  log("Opened the signup page directly: " + directSignupUrl());
   return created;
 };
 
@@ -530,9 +532,9 @@ $("backendBalance").addEventListener("click", async () => {
 
 $("backendCancel").addEventListener("click", async () => {
   await saveBackend();
-  $("backendProbe").textContent = "sending /cancel…";
+  $("backendProbe").textContent = "sending ❌ Cancel…";
   const r = await chrome.runtime.sendMessage({ action: "ig.backend.cancel" }).catch((e) => ({ ok: false, error: e.message }));
-  renderProbe(r && r.ok ? { command: "/cancel", reply: r.reply } : { command: "/cancel", error: (r && r.error) || "unknown" });
+  renderProbe(r && r.ok ? { command: "❌ Cancel", reply: r.reply } : { command: "❌ Cancel", error: (r && r.error) || "unknown" });
   setStatus(r && r.ok ? "Bot cancel sent." : "Cancel failed: " + ((r && r.error) || "unknown"), r && r.ok ? "warn" : "err");
 });
 
@@ -597,6 +599,9 @@ const SU = {
   name: "ig_signup_name",
   user: "ig_signup_user",
   pass: "ig_signup_pass",
+  mobile: "ig_signup_mobile",
+  useMobile: "ig_signup_use_mobile",
+  desktop: "ig_desktop_mode",
   auto: "ig_signup_auto",
   retries: "ig_create_retries",
   cooldown: "ig_cooldown_min",
@@ -606,6 +611,9 @@ const SU = {
 const saveSignup = async () => {
   await chrome.storage.local.set({
     [SU.email]: $("suEmail").value.trim(),
+    [SU.mobile]: $("suMobile").value.trim(),
+    [SU.useMobile]: $("suUseMobile").checked,
+    [SU.desktop]: $("suDesktop").checked,
     [SU.name]: $("suName").value.trim(),
     [SU.user]: $("suUser").value.trim(),
     [SU.pass]: $("suPass").value.trim(),
@@ -616,11 +624,25 @@ const saveSignup = async () => {
   });
 };
 
+const syncSignupMode = () => {
+  const mobile = $("suUseMobile").checked;
+  $("suEmail").disabled = mobile;
+  $("suGenEmail").disabled = mobile;
+  $("suAuto").disabled = mobile;
+  $("suHint").innerHTML = mobile
+    ? "Mobile signup uses <b>instagram.com/accounts/signup/phone/</b>. The SMS code is asked in the floating menu, exactly like the manual email code."
+    : "Runs the real Instagram signup. With an automatic mail service the email code is fetched and filled for you; with <b>custom</b> the floating menu asks you for it.";
+};
+
 const loadSignup = async () => {
   const r = await chrome.storage.local.get([
-    SU.email, SU.name, SU.user, SU.pass, SU.auto, SU.retries, SU.cooldown, SU.wallMode,
+    SU.email, SU.mobile, SU.useMobile, SU.desktop, SU.name, SU.user, SU.pass, SU.auto, SU.retries, SU.cooldown, SU.wallMode,
   ]);
   if (r[SU.email]) $("suEmail").value = r[SU.email];
+  if (r[SU.mobile]) $("suMobile").value = r[SU.mobile];
+  $("suUseMobile").checked = !!r[SU.useMobile];
+  $("suDesktop").checked = r[SU.desktop] !== false;
+  syncSignupMode();
   if (r[SU.name]) $("suName").value = r[SU.name];
   if (r[SU.user]) $("suUser").value = r[SU.user];
   if (r[SU.pass]) $("suPass").value = r[SU.pass];
@@ -651,10 +673,32 @@ $("suGenEmail").addEventListener("click", async () => {
   }
 });
 
+$("suUseMobile").addEventListener("change", () => {
+  if ($("suUseMobile").checked) $("suAuto").checked = false;
+  syncSignupMode();
+  saveSignup();
+});
+
+$("suDesktop").addEventListener("change", saveSignup);
+
+$("suMobile").addEventListener("input", () => {
+  const digits = $("suMobile").value.replace(/\D/g, "");
+  if (digits && (digits.length < 8 || digits.length > 15)) {
+    setStatus("Mobile number: include country code, digits only, no +.", "warn");
+  }
+});
+
 $("createBtn").addEventListener("click", async () => {
   const email = $("suEmail").value.trim();
-  const autoEmail = providerInfo(mailState.provider).auto;
-  if (!email && !autoEmail) {
+  const mobile = $("suMobile").value.replace(/\D/g, "");
+  const useMobile = $("suUseMobile").checked && !!mobile;
+  const autoEmail = !useMobile && providerInfo(mailState.provider).auto;
+
+  if (useMobile && (mobile.length < 8 || mobile.length > 15)) {
+    setStatus("Mobile number must include the country code, digits only, without +.", "err");
+    return;
+  }
+  if (!useMobile && !email && !autoEmail) {
     setStatus("Enter a signup email or enable the mail service.", "err");
     return;
   }
@@ -665,10 +709,20 @@ $("createBtn").addEventListener("click", async () => {
 
   const tab = await ensureInstagramTab();
   const ready = await waitForTabReady(tab.id);
+  try {
+    await chrome.windows.update(ready.windowId, $("suDesktop").checked
+      ? { width: 1440, height: 950, focused: true }
+      : { width: 480, height: 900, focused: true });
+  } catch (e) {
+    log("Window resize skipped: " + e.message);
+  }
 
   const payload = {
     action: "createAccount",
     email,
+    mobile,
+    useMobile,
+    desktopMode: $("suDesktop").checked,
     fullName: $("suName").value.trim() || "Alex Morgan",
     username: $("suUser").value.trim(),
     password: $("suPass").value.trim(),
@@ -685,8 +739,9 @@ $("createBtn").addEventListener("click", async () => {
   }
 
   if (resp && resp.ok) {
-    setStatus("Creating account" + (resp.email ? " with " + resp.email : "") + "…", "ok");
-    log("Create account started" + (resp.email ? " (" + resp.email + ")" : ""));
+    const target = resp.mobile || resp.email || mobile || email;
+    setStatus("Creating account" + (target ? " with " + target : "") + "…", "ok");
+    log("Create account started" + (target ? " (" + target + ")" : ""));
   } else {
     setStatus("Could not start: " + ((resp && resp.error) || "unknown error"), "err");
     log("Create failed: " + ((resp && resp.error) || "unknown"));

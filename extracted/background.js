@@ -700,9 +700,10 @@ const backendCommand = async (cfg, sessionId, text, timeout = 6000) => {
   return found.hit ? String(found.hit.text || "").trim() : "";
 };
 
-const BACKEND_FORCE_COMMANDS = ["❌ Cancel"];
+const BACKEND_CANCEL_COMMAND = "❌ Cancel";
+const BACKEND_FORCE_COMMANDS = [BACKEND_CANCEL_COMMAND];
 
-/** Leave the bot's current flow with the cancel button, not the force command. */
+/** Leave the bot's current flow with the cancel button. */
 const backendCancelBotFlow = async (cfg, sessionId, timeout = 8000) => {
   let lastError = "";
   for (const command of BACKEND_FORCE_COMMANDS) {
@@ -719,7 +720,7 @@ const backendCancelBotFlow = async (cfg, sessionId, timeout = 8000) => {
 const backendCancelBestEffort = async (cfg, sessionId) => {
   if (!cfg || !sessionId) return false;
   try {
-    await backendSendText(cfg, sessionId, "/cancel", 15000);
+    await backendSendText(cfg, sessionId, BACKEND_CANCEL_COMMAND, 15000);
     await sleep(2000);
     return true;
   } catch (e) {
@@ -976,8 +977,9 @@ const backendFindAccount = async (cfg, sessionId, timeout) => {
 const BACKEND_STATE_KEYS = [
   "ig_backend_session", "ig_backend_cursor", "ig_backend_assist", "ig_backend_account",
   "ig_backend_last", "ig_backend_probe", "ig_backend_restarts",
-  "ig_create_state", "ig_signup_email", "ig_signup_name", "ig_signup_user",
-  "ig_signup_pass", "ig_signup_auto", "ig_username", "ig_password",
+  "ig_create_state", "ig_signup_email", "ig_signup_mobile", "ig_signup_use_mobile",
+  "ig_signup_name", "ig_signup_user", "ig_signup_pass", "ig_signup_auto",
+  "ig_username", "ig_password",
 ];
 
 const backendClearState = async () => {
@@ -1125,20 +1127,22 @@ const backendResetForRetry = async () => {
   await backendClearState();
 };
 
-const INSTAGRAM_SIGNUP = "https://www.instagram.com/accounts/signup/email/";
+const instagramSignupUrl = async () =>
+  "https://www.instagram.com/accounts/signup/email/";
 
 const ensureInstagramTab = async () => {
+  const signupUrl = await instagramSignupUrl();
   const tabs = await chrome.tabs.query({ url: "https://www.instagram.com/*" });
   let tab = (tabs || []).find((item) => item.id) || null;
   if (!tab) {
-    tab = await chrome.tabs.create({ url: INSTAGRAM_SIGNUP, active: true });
+    tab = await chrome.tabs.create({ url: signupUrl, active: true });
   } else {
-    // Open the signup email page directly so a cleared tab cannot stop on the
+    // Open the signup page directly so a cleared tab cannot stop on the
     // Instagram main page.
     try {
-      tab = await chrome.tabs.update(tab.id, { url: INSTAGRAM_SIGNUP, active: true });
+      tab = await chrome.tabs.update(tab.id, { url: signupUrl, active: true });
     } catch (e) {
-      tab = await chrome.tabs.create({ url: INSTAGRAM_SIGNUP, active: true });
+      tab = await chrome.tabs.create({ url: signupUrl, active: true });
     }
   }
   if (!tab || !tab.id) throw new Error("Could not open an Instagram tab");
@@ -1478,7 +1482,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.action === "ig.backend.cancel" || msg.action === "ig.backend.balance") {
     (async () => {
-      const command = msg.action === "ig.backend.cancel" ? "/cancel" : "/balance";
+      const command = msg.action === "ig.backend.cancel" ? BACKEND_CANCEL_COMMAND : "/balance";
       try {
         const cfg = await backendConfig();
         if (!cfg.sessionId) throw new Error("No backend session");
@@ -1772,6 +1776,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     } catch (e) {
       sendResponse({ ok: false, error: e.message });
     }
+    return true;
+  }
+
+  /* ---------------- window size ---------------- */
+
+  if (msg.action === "ig.window.resize") {
+    const windowId = sender && sender.tab && sender.tab.windowId;
+    if (!windowId) {
+      sendResponse({ ok: false, error: "no window for sender" });
+      return true;
+    }
+    const size = msg.desktop
+      ? { width: 1440, height: 950 }
+      : { width: 480, height: 900 };
+    chrome.windows.update(windowId, { ...size, state: "normal", focused: true })
+      .then((win) => sendResponse({ ok: true, width: win.width, height: win.height }))
+      .catch((e) => sendResponse({ ok: false, error: e.message }));
     return true;
   }
 
