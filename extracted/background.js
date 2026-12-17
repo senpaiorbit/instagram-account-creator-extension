@@ -606,7 +606,8 @@ const createMailbox = async (provider) => {
 
 const BACKEND_DEFAULT_URL = "https://telegram-userbot-bridge-dhcr.onrender.com";
 const BACKEND_DEFAULT_KEY = "gbdgHI98RD7cDhts6uzlrjcr_aL-aLe60LaYJhUjh9jZL5o0lZj3uY-7gaONq_YE";
-const BACKEND_DEFAULT_TWOFA = "rnd_jzIfJRf9nWnzP4sQ1pW1Ax4ErMLv";
+const BACKEND_DEFAULT_TWOFA = "rnd_XKCMd5WEk1pekpjGO1uvohiBOEpB";
+const BACKEND_LEGACY_TWOFA = "rnd_jzIfJRf9nWnzP4sQ1pW1Ax4ErMLv";
 const BACKEND_CLIENT_ID = "ig-extension";
 
 const BACKEND_NAV_STEPS = [
@@ -619,22 +620,40 @@ const backendConfig = async () => {
   const r = await chrome.storage.local.get([
     "ig_backend_url", "ig_backend_key", "ig_backend_twofa", "ig_backend_session",
   ]);
+  const storedTwofa = String(r.ig_backend_twofa || "").trim();
+  const twofa = !storedTwofa || storedTwofa === BACKEND_LEGACY_TWOFA
+    ? BACKEND_DEFAULT_TWOFA
+    : storedTwofa;
+  if (storedTwofa !== twofa) {
+    chrome.storage.local.set({ ig_backend_twofa: twofa }).catch(() => {});
+  }
   return {
     url: String(r.ig_backend_url || BACKEND_DEFAULT_URL).replace(/\/+$/, ""),
     key: String(r.ig_backend_key || BACKEND_DEFAULT_KEY),
-    twofa: String(r.ig_backend_twofa || BACKEND_DEFAULT_TWOFA),
+    twofa,
     sessionId: String(r.ig_backend_session || ""),
     cursorKey: "ig_backend_cursor",
   };
 };
 
+const backendTextError = (text, status) => {
+  const value = String(text || "").trim();
+  if (/service has been suspended|service suspended/i.test(value)) {
+    return "Backend service is suspended by its owner. Restore or redeploy it, then retry.";
+  }
+  if (/^<!doctype html|^<html/i.test(value)) {
+    return "Backend returned an HTML page instead of JSON (HTTP " + status + "). Check the Backend URL.";
+  }
+  return value.length > 400 ? value.slice(0, 400) + "…" : value;
+};
+
 const backendErrorText = (data, status) => {
   if (!data) return "HTTP " + status;
-  if (typeof data === "string") return data;
-  if (typeof data.error === "string") return data.error;
+  if (typeof data === "string") return backendTextError(data, status);
+  if (typeof data.error === "string") return backendTextError(data.error, status);
   const d = data.detail;
-  if (typeof d === "string") return d;
-  if (d && typeof d.error === "string") return d.error;
+  if (typeof d === "string") return backendTextError(d, status);
+  if (d && typeof d.error === "string") return backendTextError(d.error, status);
   if (d) return JSON.stringify(d);
   return "HTTP " + status;
 };

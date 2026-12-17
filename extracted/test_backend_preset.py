@@ -49,6 +49,7 @@ async def main():
         ctx = await p.chromium.launch_persistent_context(PROFILE, **launch_opts)
 
         calls = []
+        suspended = False
 
         async def handler(route):
             req = route.request
@@ -59,7 +60,16 @@ async def main():
                 "client": req.headers.get("x-client-id"),
                 "body": req.post_data,
             })
-            if req.url.endswith("/api/v1/sessions"):
+            if suspended and req.url.endswith("/health"):
+                await route.fulfill(
+                    status=503,
+                    content_type="text/html",
+                    body=(
+                        "<!DOCTYPE html><html><head><title>Service Suspended</title></head>"
+                        "<body>This service has been suspended by its owner.</body></html>"
+                    ),
+                )
+            elif req.url.endswith("/api/v1/sessions"):
                 body = {"session_id": "s_test1234", "status": "active"}
                 await route.fulfill(status=201, content_type="application/json", body=json.dumps(body))
             elif "/flows/create-task" in req.url:
@@ -122,6 +132,15 @@ async def main():
             return summarize()
 
         ext_id = ctx.service_workers[0].url.split("/")[2]
+        await ctx.service_workers[0].evaluate(
+            """async () => {
+              await chrome.storage.local.set({
+                ig_backend_url: 'https://telegram-userbot-bridge-dhcr.onrender.com',
+                ig_backend_twofa: 'rnd_jzIfJRf9nWnzP4sQ1pW1Ax4ErMLv',
+              });
+              await chrome.storage.local.remove('ig_backend_key');
+            }"""
+        )
         popup = await ctx.new_page()
         popup.on("pageerror", lambda e: errors.append(str(e)))
         await popup.goto(f"chrome-extension://{ext_id}/popup.html")
@@ -130,7 +149,7 @@ async def main():
         check("backend URL defaults to the bridge", (await popup.locator("#backendUrl").input_value()) == BASE)
         check(
             "mock 2FA key is preset",
-            (await popup.locator("#backendTwofa").input_value()) == "rnd_jzIfJRf9nWnzP4sQ1pW1Ax4ErMLv",
+            (await popup.locator("#backendTwofa").input_value()) == "rnd_XKCMd5WEk1pekpjGO1uvohiBOEpB",
         )
 
         check("X-Key field is blank for the built-in key", (await popup.locator("#backendKey").input_value()) == "")
@@ -166,7 +185,7 @@ async def main():
 
         flow_call = next((c for c in calls if "/flows/create-task" in c["url"]), None)
         flow_body = json.loads(flow_call["body"]) if flow_call and flow_call["body"] else {}
-        check("flow sends the 2FA key", flow_body.get("twofa_key") == "rnd_jzIfJRf9nWnzP4sQ1pW1Ax4ErMLv")
+        check("flow sends the 2FA key", flow_body.get("twofa_key") == "rnd_XKCMd5WEk1pekpjGO1uvohiBOEpB")
         check("flow presses Create Task", flow_body.get("create_button") == "Create Task")
         labels = [step.get("label") for step in flow_body.get("steps", [])]
         check("flow follows the current bot menu", labels[:3] == ["Tasks", "Create Inst", "Start"])
@@ -178,6 +197,20 @@ async def main():
                 break
             await popup.wait_for_timeout(250)
         check("connection test works", "Connected to" in (await popup.locator("#backendStatus").inner_text()))
+
+        suspended = True
+        await popup.locator("#backendTest").click()
+        for _ in range(20):
+            text = await popup.locator("#backendStatus").inner_text()
+            if "failed" in text:
+                break
+            await popup.wait_for_timeout(250)
+        status = await popup.locator("#backendStatus").inner_text()
+        check(
+            "suspended backend shows a clean error",
+            "suspended by its owner" in status and "<!DOCTYPE" not in status,
+            status,
+        )
 
         await popup.locator("#backendStop").click()
         await popup.wait_for_timeout(600)

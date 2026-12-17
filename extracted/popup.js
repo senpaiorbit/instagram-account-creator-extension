@@ -13,7 +13,8 @@ const K = {
 };
 
 const BACKEND_DEFAULT_URL = "https://telegram-userbot-bridge-dhcr.onrender.com";
-const BACKEND_DEFAULT_TWOFA = "rnd_jzIfJRf9nWnzP4sQ1pW1Ax4ErMLv";
+const BACKEND_DEFAULT_TWOFA = "rnd_XKCMd5WEk1pekpjGO1uvohiBOEpB";
+const BACKEND_LEGACY_TWOFA = "rnd_jzIfJRf9nWnzP4sQ1pW1Ax4ErMLv";
 
 const $ = (id) => document.getElementById(id);
 
@@ -476,9 +477,12 @@ const loadBackend = async () => {
   const r = await chrome.storage.local.get([
     K.backendUrl, K.backendKey, K.backendTwofa, K.backendLast, "ig_backend_probe", "ig_backend_loop",
   ]);
+  const storedTwofa = String(r[K.backendTwofa] || "").trim();
   $("backendUrl").value = r[K.backendUrl] || BACKEND_DEFAULT_URL;
   $("backendKey").value = r[K.backendKey] || "";
-  $("backendTwofa").value = r[K.backendTwofa] || BACKEND_DEFAULT_TWOFA;
+  $("backendTwofa").value = !storedTwofa || storedTwofa === BACKEND_LEGACY_TWOFA
+    ? BACKEND_DEFAULT_TWOFA
+    : storedTwofa;
   $("backendLoop").checked = r.ig_backend_loop !== false;
   renderBackend(r[K.backendLast] || null);
   renderProbe(r.ig_backend_probe || null);

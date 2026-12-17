@@ -257,8 +257,12 @@ bridge at `https://telegram-userbot-bridge-dhcr.onrender.com`.
 - **X-Key** — built into this personal build. Leave the field blank to use it;
   typing a value overrides it. The `rnd_…` value is the backend's default
   **2FA key** (`DEFAULT_TWOFA_KEY`), not the API auth key.
-- **2FA key** — prefilled with `rnd_jzIfJRf9nWnzP4sQ1pW1Ax4ErMLv`; sent as
+- **2FA key** — prefilled with `rnd_XKCMd5WEk1pekpjGO1uvohiBOEpB`; sent as
   `/key <2fa key>` by the preset.
+
+If the backend responds with a **Service Suspended** page, the Render service is
+offline. Restore or redeploy it, or enter its new URL in the popup. The extension
+reports that condition instead of showing the raw HTML error page.
 
 **Run create-task preset** creates a session and drives the bot's real menu:
 `📋 Tasks` → `📱 Create Inst (2FA)` → `▶️ Start` → `📥 Get code` → optional
