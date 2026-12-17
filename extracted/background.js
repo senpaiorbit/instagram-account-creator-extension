@@ -561,6 +561,44 @@ const readInbox = async () => {
  *  message router
  * ------------------------------------------------------------------ */
 
+/** Create a fresh inbox for an automatic provider and store it as the active box. */
+const createMailbox = async (provider) => {
+  if (provider === "custom") throw new Error("custom provider cannot create a mailbox");
+  if (provider === "instatempmail") {
+    let resp;
+    try {
+      resp = await istNew();
+      pushLog("instatempmail api: new address " + resp.email);
+    } catch (e) {
+      pushLog("instatempmail api create failed (" + e.message + ") — falling back to the inbox tab");
+      resp = await readInstaTab({ fresh: true });
+    }
+    if (!resp.ok || !resp.email) throw new Error(resp.error || "no address yet");
+    await saveBox({ provider, email: resp.email });
+    await mergeInbox({
+      provider,
+      email: resp.email,
+      messages: resp.messages || [],
+      codes: resp.codes || [],
+    });
+    return { ok: true, email: resp.email, provider };
+  }
+  if (provider === "tempmail") {
+    const email = await tempTfNew();
+    if (!email) throw new Error("temp.tf returned no address");
+    await saveBox({ provider, email });
+    await chrome.storage.local.set({
+      [MK.inbox]: { provider, email, codes: [], messages: [], updatedAt: Date.now() },
+    });
+    return { ok: true, email, provider };
+  }
+  const box = await saveBox({ provider, ...(await mailTmNew()) });
+  await chrome.storage.local.set({
+    [MK.inbox]: { provider, email: box.email, codes: [], messages: [], updatedAt: Date.now() },
+  });
+  return { ok: true, email: box.email, password: box.password, provider };
+};
+
 
 /* ------------------------------------------------------------------ *
  *  render backend preset
@@ -586,6 +624,7 @@ const backendConfig = async () => {
     key: String(r.ig_backend_key || BACKEND_DEFAULT_KEY),
     twofa: String(r.ig_backend_twofa || BACKEND_DEFAULT_TWOFA),
     sessionId: String(r.ig_backend_session || ""),
+    cursorKey: "ig_backend_cursor",
   };
 };
 
@@ -675,14 +714,14 @@ const backendMessages = (cfg, sessionId, after) =>
     timeout: 30000,
   });
 
-const backendSetCursor = async (value) => {
-  try { await chrome.storage.local.set({ ig_backend_cursor: Number(value) || 0 }); } catch (e) {}
+const backendSetCursor = async (value, key = "ig_backend_cursor") => {
+  try { await chrome.storage.local.set({ [key]: Number(value) || 0 }); } catch (e) {}
 };
 
-const backendGetCursor = async () => {
+const backendGetCursor = async (key = "ig_backend_cursor") => {
   try {
-    const r = await chrome.storage.local.get(["ig_backend_cursor"]);
-    return Number(r.ig_backend_cursor) || 0;
+    const r = await chrome.storage.local.get([key]);
+    return Number(r[key]) || 0;
   } catch (e) { return 0; }
 };
 
@@ -735,8 +774,8 @@ const backendSendText = (cfg, sessionId, text, timeout = 45000) =>
 const backendCommand = async (cfg, sessionId, text, timeout = 6000) => {
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
-      const before = await backendMessages(cfg, sessionId, await backendGetCursor()).catch(() => null);
-      if (before && before.next_cursor != null) await backendSetCursor(before.next_cursor);
+      const before = await backendMessages(cfg, sessionId, await backendGetCursor(cfg.cursorKey)).catch(() => null);
+      if (before && before.next_cursor != null) await backendSetCursor(before.next_cursor, cfg.cursorKey);
       await backendSendText(cfg, sessionId, text);
       const found = await backendPollMessages(
         cfg,
@@ -745,7 +784,7 @@ const backendCommand = async (cfg, sessionId, text, timeout = 6000) => {
           (m) => m && String(m.text || "").trim() && String(m.direction || "").toLowerCase() !== "out"
         ) || null,
         timeout,
-        { waitRateLimit: false }
+        { waitRateLimit: true }
       );
       const reply = found.hit ? String(found.hit.text || "").trim() : "";
       if (await backendWaitRateLimit(reply)) continue;
@@ -855,12 +894,12 @@ const backendPollMessages = async (cfg, sessionId, predicate, timeout, opts = {}
   const deadline = Date.now() + timeout;
   const seen = [];
   while (Date.now() < deadline) {
-    const after = await backendGetCursor();
+    const after = await backendGetCursor(cfg.cursorKey);
     const data = await backendMessages(cfg, sessionId, after);
     const batch = (data && data.messages) || [];
     if (batch.length) {
       seen.push(...batch);
-      await backendSetCursor((data && data.next_cursor) || after);
+      await backendSetCursor((data && data.next_cursor) || after, cfg.cursorKey);
       if (opts.waitRateLimit !== false) {
         for (const message of batch) {
           if (await backendWaitRateLimit(message && message.text)) break;
@@ -905,7 +944,7 @@ const backendClick = async (cfg, sessionId, label, wait, optional = true, opts =
   const flow = await backendFlow(cfg, sessionId, [
     { action: "click", label, wait_seconds: wait, optional },
   ], opts);
-  if (flow && flow.next_cursor != null) await backendSetCursor(flow.next_cursor);
+  if (flow && flow.next_cursor != null) await backendSetCursor(flow.next_cursor, cfg.cursorKey);
   return flow;
 };
 
@@ -953,7 +992,7 @@ const backendScanSession = async (cfg, sessionId, predicate, timeout) => {
     }
     const hit = predicate ? predicate(messages) : null;
     if (hit) {
-      if (data && data.next_cursor != null) await backendSetCursor(data.next_cursor);
+      if (data && data.next_cursor != null) await backendSetCursor(data.next_cursor, cfg.cursorKey);
       return { hit, messages };
     }
     await sleep(1000);
@@ -1038,7 +1077,7 @@ const backendFindAccount = async (cfg, sessionId, timeout) => {
   for (const message of (data && data.messages) || []) {
     const account = backendParseAccount(message.text);
     if (account.email && account.username) {
-      await backendSetCursor((data && data.next_cursor) || 0);
+      await backendSetCursor((data && data.next_cursor) || 0, cfg.cursorKey);
       return account;
     }
   }
@@ -1266,7 +1305,7 @@ const backendPresetOnce = async (restarts = 0) => {
   pushLog("backend preset: session " + sessionId);
 
   const nav = await backendFlow(cfg, sessionId, BACKEND_NAV_STEPS);
-  await backendSetCursor((nav && nav.next_cursor) || 0);
+  await backendSetCursor((nav && nav.next_cursor) || 0, cfg.cursorKey);
   const account = backendAccountFromFlow(nav) || await backendFindAccount(cfg, sessionId, 90000);
   if (!account || !account.email || !account.username) {
     throw new Error("Bot did not send account details (First name/Login/Password/Email)");
@@ -1397,6 +1436,376 @@ const backendStop = async () => {
   });
   try { await chrome.storage.local.set({ ig_backend_assist: false }); } catch (e) {}
   return { ok: true, sessionId: cfg.sessionId, message: (data && data.message) || "stopped" };
+};
+
+/* ------------------------------------------------------------------ *
+ *  Facebook task flow (EasyIncomeX0Bot)
+ * ------------------------------------------------------------------ */
+
+const FB_TARGET_BOT = "EasyIncomeX0Bot";
+const FB_SIGNUP_URL = "https://www.facebook.com/reg/";
+const FB_TASK_LABELS = {
+  cookies: "0 fnd cookies",
+  twofa: "0 fnd 2fa+cookies",
+};
+const FB_KEYS = [
+  "fb_session", "fb_cursor", "fb_account", "fb_last", "fb_mail",
+  "fb_uid", "fb_cookie", "fb_started_at",
+];
+
+const fbConfig = async () => {
+  const cfg = await backendConfig();
+  const r = await chrome.storage.local.get(["fb_session"]);
+  return { ...cfg, sessionId: String(r.fb_session || ""), cursorKey: "fb_cursor" };
+};
+
+const fbBroadcast = (state) => {
+  chrome.runtime.sendMessage({ action: "fb.updated", state }).catch(() => {});
+};
+
+const fbSaveLast = async (state) => {
+  const stored = await chrome.storage.local.get(["fb_last", "fb_account", "fb_task"]).catch(() => ({}));
+  const prev = stored.fb_last || {};
+  if (prev.completed && state.completed !== true && !state.forced) return prev;
+  const taskAccount = stored.fb_account || (stored.fb_task && stored.fb_task.account) || null;
+  const next = { ...prev, ...state, account: state.account || prev.account || taskAccount || undefined };
+  await chrome.storage.local.set({ fb_last: next });
+  fbBroadcast(next);
+  return next;
+};
+
+const fbStoredAccount = async () => {
+  const stored = await chrome.storage.local.get(["fb_account", "fb_task"]).catch(() => ({}));
+  return stored.fb_account || (stored.fb_task && stored.fb_task.account) || null;
+};
+
+const fbParseAccount = (text) => {
+  const pick = (re) => {
+    const m = String(text || "").match(re);
+    return m ? String(m[1]).replace(/\s+/g, " ").trim() : "";
+  };
+  return {
+    firstName: pick(/First name:\s*([^\n]+)/i),
+    lastName: pick(/Last name:\s*([^\n]+)/i),
+    password: pick(/Password:\s*([^\s\n]+)/i),
+  };
+};
+
+const fbAccountFromFlow = (flow) => {
+  const texts = [];
+  for (const step of (flow && flow.steps) || []) {
+    if (step.message && step.message.text) texts.push(step.message.text);
+  }
+  for (const message of (flow && flow.messages) || []) {
+    if (message.text) texts.push(message.text);
+  }
+  for (const text of texts) {
+    const account = fbParseAccount(text);
+    if (account.firstName && account.password) return account;
+  }
+  return null;
+};
+
+const fbFindAccount = async (cfg, sessionId, timeout) => {
+  const data = await backendMessages(cfg, sessionId, 0).catch(() => null);
+  for (const message of (data && data.messages) || []) {
+    const account = fbParseAccount(message.text);
+    if (account.firstName && account.password) {
+      await backendSetCursor((data && data.next_cursor) || 0, cfg.cursorKey);
+      return account;
+    }
+  }
+  const found = await backendPollMessages(
+    cfg,
+    sessionId,
+    (all) => all.some((message) => {
+      const account = fbParseAccount(message.text);
+      return account.firstName && account.password;
+    }),
+    timeout
+  );
+  for (const message of found.messages) {
+    const account = fbParseAccount(message.text);
+    if (account.firstName && account.password) return account;
+  }
+  return null;
+};
+
+const fbMailbox = async () => {
+  const preferred = await getProviderId();
+  const candidates = [preferred, "tempmail", "instatempmail"].filter(
+    (id, index, list) => MAIL_PROVIDERS[id] && MAIL_PROVIDERS[id].auto && list.indexOf(id) === index
+  );
+  let lastError = "";
+  for (const provider of candidates) {
+    try {
+      const box = await createMailbox(provider);
+      if (box && box.email) {
+        if (provider !== preferred) await chrome.storage.local.set({ [MK.provider]: provider });
+        return box;
+      }
+    } catch (e) {
+      lastError = e.message || String(e);
+      pushLog("fb mailbox " + provider + " failed: " + lastError);
+    }
+  }
+  throw new Error("Could not create an automatic mailbox: " + (lastError || "no provider"));
+};
+
+const ensureFacebookTab = async () => {
+  const tabs = await chrome.tabs.query({
+    url: ["https://www.facebook.com/*", "https://facebook.com/*"],
+  }).catch(() => []);
+  let tab = (tabs || []).find((item) => item.id) || null;
+  if (!tab) {
+    tab = await chrome.tabs.create({ url: FB_SIGNUP_URL, active: true });
+  } else if (!/\/reg|\/r\.php/i.test(String(tab.url || ""))) {
+    try {
+      tab = await chrome.tabs.update(tab.id, { url: FB_SIGNUP_URL, active: true });
+    } catch (e) {
+      tab = await chrome.tabs.create({ url: FB_SIGNUP_URL, active: true });
+    }
+  }
+  if (!tab || !tab.id) throw new Error("Could not open a Facebook tab");
+  return tab;
+};
+
+const sendFacebookCreate = async (tabId, account) => {
+  let last = "";
+  for (let i = 0; i < 80; i++) {
+    try {
+      const response = await chrome.tabs.sendMessage(tabId, { action: "fbCreate", account });
+      if (response && response.ok) return response;
+      last = (response && response.error) || "";
+    } catch (e) {
+      last = e.message || String(e);
+    }
+    await sleep(500);
+  }
+  throw new Error("Facebook tab is not ready: " + (last || "no content script"));
+};
+
+const fbClearSiteData = async () => {
+  try {
+    await chrome.browsingData.remove(
+      { origins: ["https://www.facebook.com", "https://facebook.com"] },
+      { cookies: true, fileSystems: true, indexedDB: true, localStorage: true, webSQL: true }
+    );
+  } catch (e) {
+    pushLog("fb browsingData clear failed: " + (e.message || e));
+  }
+};
+
+const fbClearState = async () => {
+  try { await chrome.storage.local.remove(FB_KEYS); } catch (e) {}
+};
+
+const fbStopSession = async (cfg) => {
+  if (!cfg || !cfg.sessionId) return null;
+  try {
+    return await backendFetch(cfg.url, cfg.key, `/api/v1/sessions/${cfg.sessionId}/stop`, {
+      method: "POST",
+      timeout: 20000,
+    });
+  } catch (e) {
+    return null;
+  }
+};
+
+const fbPresetOnce = async (opts = {}) => {
+  const cfg = await fbConfig();
+  if (!cfg.key) throw new Error("Backend X-Key is not configured.");
+  if (cfg.sessionId) {
+    await backendCancelBotFlow(cfg, cfg.sessionId, 5000);
+    await fbStopSession(cfg);
+  }
+  await fbClearState();
+  await fbClearSiteData();
+
+  const task = FB_TASK_LABELS[opts.task] || FB_TASK_LABELS.cookies;
+  const session = await backendFetch(cfg.url, cfg.key, "/api/v1/sessions", {
+    method: "POST",
+    body: { label: "fb-extension", target_bot: FB_TARGET_BOT },
+    timeout: 45000,
+  });
+  const sessionId = session && session.session_id;
+  if (!sessionId) throw new Error("Backend returned no session id");
+  await chrome.storage.local.set({ fb_session: sessionId, fb_cursor: 0 });
+  pushLog("fb preset: session " + sessionId + " on @" + FB_TARGET_BOT);
+
+  const steps = [
+    { action: "click", label: "Tasks ▸", wait_seconds: 8, optional: true },
+    { action: "click", label: "Facebook Tasks", wait_seconds: 8, optional: true },
+    { action: "click", label: "Anymail/Number", wait_seconds: 8, optional: true },
+    { action: "click", label: task, wait_seconds: 25, optional: true },
+  ];
+  const nav = await backendFlow(cfg, sessionId, steps);
+  await backendSetCursor((nav && nav.next_cursor) || 0, cfg.cursorKey);
+  const details = fbAccountFromFlow(nav) || await fbFindAccount(cfg, sessionId, 60000);
+  if (!details || !details.firstName || !details.password) {
+    throw new Error("Bot did not send Facebook account details (First name/Last name/Password)");
+  }
+
+  const box = await fbMailbox();
+  const account = {
+    firstName: details.firstName,
+    lastName: details.lastName || "Smith",
+    password: details.password,
+    email: box.email,
+    birthday: "1994-05-12",
+    gender: "2",
+  };
+  await chrome.storage.local.set({
+    fb_account: account,
+    fb_mail: box.email,
+    fb_started_at: Date.now(),
+  });
+
+  const tab = await ensureFacebookTab();
+  await sendFacebookCreate(tab.id, account);
+  return fbSaveLast({
+    ok: true,
+    started: true,
+    completed: false,
+    sessionId,
+    account,
+    task,
+    status: "started",
+    at: Date.now(),
+  });
+};
+
+const fbPreset = async (opts = {}) => {
+  let last = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      return await fbPresetOnce(opts);
+    } catch (e) {
+      last = e;
+      const msg = e && (e.message || String(e)) || "unknown";
+      pushLog("fb preset attempt " + attempt + " failed: " + msg);
+      const cfg = await fbConfig();
+      if (cfg.sessionId) {
+        await backendCancelBotFlow(cfg, cfg.sessionId, 5000);
+        await fbStopSession(cfg);
+      }
+      await fbClearState();
+      await sleep(1500);
+    }
+  }
+  throw last;
+};
+
+const fbSendAndExpect = async (cfg, sessionId, text, expect, timeout = 30000) => {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const reply = await backendCommand(cfg, sessionId, text, timeout);
+    if (await backendWaitRateLimit(reply)) continue;
+    if (expect.test(reply)) return reply;
+    if (reply) throw new Error("Bot replied unexpectedly: " + reply.slice(0, 180));
+  }
+  throw new Error("Bot did not answer after sending " + text.slice(0, 40));
+};
+
+const fbFinish = async ({ uid, cookie, account: suppliedAccount }) => {
+  const cfg = await fbConfig();
+  if (!cfg.sessionId) throw new Error("No Facebook backend session");
+  if (!uid) throw new Error("Facebook UID is missing");
+  if (!cookie) throw new Error("Facebook cookie is missing");
+
+  const account = suppliedAccount || await fbStoredAccount();
+  await fbSaveLast({
+    ok: true, started: true, completed: false, sessionId: cfg.sessionId,
+    status: "sending uid", uid, account, at: Date.now(),
+  });
+  await fbSendAndExpect(cfg, cfg.sessionId, uid, /cookies?/i, 40000);
+  await fbSaveLast({
+    ok: true, started: true, completed: false, sessionId: cfg.sessionId,
+    status: "sending cookie", uid, account, at: Date.now(),
+  });
+  const reply = await fbSendAndExpect(cfg, cfg.sessionId, cookie, /ok,?\s*done|code and cookies|received/i, 40000);
+
+  if (/ok,?\s*done/i.test(reply)) {
+    const flow = await backendClick(cfg, cfg.sessionId, "Ok, done", 25, true, { probe: false });
+    if (!flow) throw new Error("Bot did not accept the Ok, done button");
+  }
+  const done = await backendPollMessages(
+    cfg,
+    cfg.sessionId,
+    (all) => {
+      const hit = all.find((m) => /task is complete|under review|payment will be credited/i.test(m.text || ""));
+      return hit ? String(hit.text || "").trim() : null;
+    },
+    45000
+  );
+  const message = done.hit || "Facebook task submitted";
+  const result = await fbSaveLast({
+    ok: true,
+    completed: true,
+    sessionId: cfg.sessionId,
+    status: "completed",
+    uid,
+    account,
+    message,
+    at: Date.now(),
+  });
+  await fbStopSession(cfg);
+  return result;
+};
+
+const fbCancel = async () => {
+  const cfg = await fbConfig();
+  let reply = "";
+  if (cfg.sessionId) {
+    const returned = await backendCancelBotFlow(cfg, cfg.sessionId, 6000);
+    reply = returned.reply || "";
+    await fbStopSession(cfg);
+  }
+  await fbClearState();
+  return fbSaveLast({
+    ok: true,
+    forced: true,
+    completed: false,
+    status: "cancelled",
+    message: reply || "Facebook task cancelled",
+    at: Date.now(),
+  });
+};
+
+const FB_COOKIE_NAMES = [
+  "c_user", "xs", "datr", "sb", "fr", "m_pixel_ratio", "wd", "pas",
+  "locale", "vpd", "fbl_st", "wl_cbv", "presence", "spin", "dpr",
+];
+
+const facebookCookies = async () => {
+  const seen = new Map();
+  const urls = ["https://www.facebook.com/", "https://facebook.com/"];
+
+  // getAll is unavailable in some Chromium builds; read the known names directly.
+  for (const url of urls) {
+    for (const name of FB_COOKIE_NAMES) {
+      if (seen.has(name)) continue;
+      try {
+        const cookie = await chrome.cookies.get({ url, name });
+        if (cookie && cookie.value) seen.set(name, cookie.value);
+      } catch (e) {}
+    }
+  }
+  for (const details of urls.map((url) => ({ url }))) {
+    let cookies = [];
+    try { cookies = await chrome.cookies.getAll(details); } catch (e) { cookies = []; }
+    for (const cookie of cookies || []) {
+      if (!cookie || !cookie.name || seen.has(cookie.name)) continue;
+      seen.set(cookie.name, cookie.value);
+    }
+  }
+
+  const parts = [...seen].map(([name, value]) => name + "=" + value);
+  return {
+    ok: true,
+    cookie: parts.join("; "),
+    uid: seen.get("c_user") || "",
+    names: [...seen.keys()],
+  };
 };
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -1725,44 +2134,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({ ok: false, error: "custom provider — type your own email" });
           return;
         }
-        if (provider === "instatempmail") {
-          let resp = null;
-          try {
-            resp = await istNew();
-            pushLog("instatempmail api: new address " + resp.email);
-          } catch (e) {
-            pushLog("instatempmail api create failed (" + e.message + ") — falling back to the inbox tab");
-            resp = await readInstaTab({ fresh: true });
-          }
-          if (!resp.ok || !resp.email) {
-            sendResponse({ ok: false, error: resp.error || "no address yet" });
-            return;
-          }
-          await saveBox({ provider, email: resp.email });
-          await mergeInbox({
-            provider,
-            email: resp.email,
-            messages: resp.messages || [],
-            codes: resp.codes || [],
-          });
-          sendResponse({ ok: true, email: resp.email, provider });
-          return;
-        }
-        if (provider === "tempmail") {
-          const email = await tempTfNew();
-          if (!email) throw new Error("temp.tf returned no address");
-          await saveBox({ provider, email });
-          await chrome.storage.local.set({
-            [MK.inbox]: { provider, email, codes: [], messages: [], updatedAt: Date.now() },
-          });
-          sendResponse({ ok: true, email, provider });
-          return;
-        }
-        const box = await saveBox({ provider, ...(await mailTmNew()) });
-        await chrome.storage.local.set({
-          [MK.inbox]: { provider, email: box.email, codes: [], messages: [], updatedAt: Date.now() },
-        });
-        sendResponse({ ok: true, email: box.email, password: box.password, provider });
+        sendResponse(await createMailbox(provider));
       } catch (e) {
         sendResponse({ ok: false, error: e.message });
       }
@@ -1904,6 +2276,77 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     } catch (e) {
       sendResponse({ ok: false, error: e.message });
     }
+    return true;
+  }
+
+  /* ---------------- Facebook flow ---------------- */
+
+  if (msg.action === "fb.preset") {
+    (async () => {
+      try {
+        const result = await fbPreset({ task: msg.task });
+        sendResponse(result);
+      } catch (e) {
+        const result = await fbSaveLast({ ok: false, error: e.message || String(e), at: Date.now() });
+        sendResponse(result);
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "fb.cancel" || msg.action === "fb.force") {
+    (async () => {
+      try {
+        if (msg.action === "fb.force") await fbClearSiteData();
+        sendResponse(await fbCancel());
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message || String(e) });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "fb.cookies") {
+    facebookCookies()
+      .then(sendResponse)
+      .catch((e) => sendResponse({ ok: false, error: e.message || String(e) }));
+    return true;
+  }
+
+  if (msg.action === "fb.progress") {
+    (async () => {
+      const r = await chrome.storage.local.get(["fb_last"]).catch(() => ({}));
+      const prev = r.fb_last || {};
+      if (prev.completed || prev.forced) { sendResponse({ ok: true, ignored: true }); return; }
+      const account = prev.account || await fbStoredAccount();
+      await fbSaveLast({
+        ...prev,
+        ok: true,
+        started: true,
+        completed: false,
+        account,
+        status: msg.status || prev.status || "running",
+        message: msg.message || prev.message || "",
+        at: Date.now(),
+      });
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+
+  if (msg.action === "fb.created") {
+    (async () => {
+      try {
+        await chrome.storage.local.set({ fb_uid: msg.uid || "", fb_cookie: msg.cookie || "" });
+        sendResponse(await fbFinish({ uid: msg.uid, cookie: msg.cookie, account: msg.account }));
+      } catch (e) {
+        const result = await fbSaveLast({
+          ok: false, completed: false, status: "error",
+          error: e.message || String(e), uid: msg.uid || "", at: Date.now(),
+        });
+        sendResponse(result);
+      }
+    })();
     return true;
   }
 

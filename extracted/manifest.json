@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Instagram Account Creator",
-  "version": "1.41",
-  "description": "Create Instagram accounts: email or mobile signup, page-mode detection, desktop mode, manual email/SMS OTP, Accounts Center 2FA, and Instagram cookie copy.",
+  "version": "1.42",
+  "description": "Create Instagram and Facebook accounts: automatic email codes, page-mode detection, desktop mode, 2FA, and cookie copy.",
   "permissions": [
     "storage",
     "cookies",
@@ -16,6 +16,10 @@
     "https://www.instagram.com/*",
     "https://instagram.com/*",
     "https://accountscenter.instagram.com/*",
+    "https://www.facebook.com/*",
+    "https://facebook.com/*",
+    "https://m.facebook.com/*",
+    "https://*.facebook.com/*",
     "https://temp.tf/*",
     "https://api.mail.tm/*",
     "https://instatempmail.com/*",
@@ -38,6 +42,19 @@
       "js": [
         "pagemode.js",
         "content.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://www.facebook.com/*",
+        "https://facebook.com/*",
+        "https://m.facebook.com/*",
+        "https://*.facebook.com/*"
+      ],
+      "js": [
+        "facebook.js"
       ],
       "run_at": "document_idle",
       "all_frames": false

@@ -592,6 +592,140 @@ $("backendLoop").addEventListener("change", async () => {
   setStatus($("backendLoop").checked ? "Backend loop on." : "Backend loop off.", "warn");
 });
 
+/* ---------------- Facebook task ---------------- */
+
+const FB_KEYS = { last: "fb_last", task: "fb_task_type" };
+
+const renderFb = (state) => {
+  const badge = $("fbBadge");
+  const status = $("fbStatus");
+  const out = $("fbResult");
+  if (!badge || !status || !out) return;
+  if (!state) {
+    badge.textContent = "idle";
+    badge.className = "badge grey";
+    out.style.display = "none";
+    out.textContent = "";
+    return;
+  }
+  const account = state.account || {};
+  const lines = [];
+  if (state.status) lines.push("status: " + state.status);
+  if (state.uid) lines.push("uid: " + state.uid);
+  if (account.firstName) lines.push("name: " + [account.firstName, account.lastName].filter(Boolean).join(" "));
+  if (account.email) lines.push("email: " + account.email);
+  if (account.password) lines.push("password: " + account.password);
+  if (state.message) lines.push("bot: " + state.message);
+
+  if (state.ok === false || state.status === "error") {
+    badge.textContent = "error";
+    badge.className = "badge grey";
+    status.textContent = "Facebook task failed: " + (state.error || state.message || "unknown");
+  } else if (state.forced || state.status === "cancelled") {
+    badge.textContent = "cancelled";
+    badge.className = "badge grey";
+    status.textContent = state.message || "Facebook task cancelled.";
+  } else if (state.completed) {
+    badge.textContent = "done";
+    badge.className = "badge green";
+    status.textContent = "Facebook task complete. The bot is reviewing the account.";
+  } else if (state.started) {
+    badge.textContent = "running";
+    badge.className = "badge grey";
+    status.textContent = state.message || "Creating the Facebook account…";
+  } else {
+    badge.textContent = "idle";
+    badge.className = "badge grey";
+    status.textContent = state.message || "Facebook task is idle.";
+  }
+  out.style.display = lines.length ? "block" : "none";
+  out.textContent = lines.join("\n");
+};
+
+const renderFbState = async (state) => {
+  let next = state;
+  if (state && !state.account) {
+    const stored = await chrome.storage.local.get(["fb_account", "fb_task"]);
+    next = {
+      ...state,
+      account: stored.fb_account || (stored.fb_task && stored.fb_task.account) || null,
+    };
+  }
+  renderFb(next);
+};
+
+const loadFb = async () => {
+  const stored = await chrome.storage.local.get([FB_KEYS.last, FB_KEYS.task]);
+  $("fbTask").value = stored[FB_KEYS.task] || "cookies";
+  await renderFbState(stored[FB_KEYS.last] || null);
+};
+
+$("fbTask").addEventListener("change", async () => {
+  await chrome.storage.local.set({ [FB_KEYS.task]: $("fbTask").value });
+});
+
+$("fbRun").addEventListener("click", async () => {
+  const button = $("fbRun");
+  button.disabled = true;
+  button.textContent = "Starting…";
+  $("fbBadge").textContent = "running";
+  $("fbBadge").className = "badge grey";
+  $("fbStatus").textContent = "Opening the bot task and creating the mailbox…";
+  setStatus("Facebook task starting…", "info");
+  const task = $("fbTask").value;
+  await chrome.storage.local.set({ [FB_KEYS.task]: task });
+  const result = await chrome.runtime.sendMessage({ action: "fb.preset", task })
+    .catch((error) => ({ ok: false, error: error.message }));
+  renderFb(result);
+  button.disabled = false;
+  button.textContent = "Start Facebook task";
+  if (result && result.ok && result.started) {
+    setStatus("Facebook task started. The account is being created.", "ok");
+    log("Facebook task started for " + ((result.account && result.account.email) || "account"));
+  } else {
+    setStatus("Facebook task failed: " + ((result && result.error) || "unknown"), "err");
+    log("Facebook task failed: " + ((result && result.error) || "unknown"));
+  }
+});
+
+$("fbTest").addEventListener("click", async () => {
+  $("fbStatus").textContent = "Testing backend…";
+  const result = await chrome.runtime.sendMessage({ action: "ig.backend.health" })
+    .catch((error) => ({ ok: false, error: error.message }));
+  if (result && result.ok) {
+    const telegram = (result.health && result.health.telegram) || {};
+    const bots = telegram.target_bots || [];
+    const ready = telegram.connected && (bots.includes("EasyIncomeX0Bot") || telegram.target_configured);
+    $("fbStatus").textContent = ready
+      ? "Backend reachable. Telegram connected. Targets: " + (bots.join(", ") || "configured")
+      : "Backend reachable, but Telegram or the Facebook target is not ready.";
+    setStatus(ready ? "Backend ready for Facebook." : "Backend reachable, target not ready.", ready ? "ok" : "warn");
+  } else {
+    $("fbStatus").textContent = "Backend test failed: " + ((result && result.error) || "unknown");
+    setStatus("Backend test failed.", "err");
+  }
+});
+
+$("fbCancel").addEventListener("click", async () => {
+  $("fbStatus").textContent = "Sending cancel to the bot…";
+  const result = await chrome.runtime.sendMessage({ action: "fb.cancel" })
+    .catch((error) => ({ ok: false, error: error.message }));
+  renderFb(result);
+  setStatus(result && result.ok ? "Facebook task cancelled." : "Cancel failed: " + ((result && result.error) || "unknown"), result && result.ok ? "warn" : "err");
+});
+
+$("fbForce").addEventListener("click", async () => {
+  $("fbStatus").textContent = "Clearing the Facebook session…";
+  const result = await chrome.runtime.sendMessage({ action: "fb.force" })
+    .catch((error) => ({ ok: false, error: error.message }));
+  renderFb(result);
+  setStatus(result && result.ok ? "Facebook session and site data cleared." : "Reset failed: " + ((result && result.error) || "unknown"), result && result.ok ? "warn" : "err");
+});
+
+$("fbMailOpen").addEventListener("click", () => {
+  document.querySelector("nav.tabs button[data-tab='mail']").click();
+});
+
 /* ---------------- create account ---------------- */
 
 const SU = {
@@ -763,6 +897,7 @@ chrome.runtime.onMessage.addListener((msg) => {
     mailState = { ...mailState, ...(msg.state || {}) };
     renderMail();
   }
+  if (msg.action === "fb.updated") renderFbState(msg.state || null);
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -770,6 +905,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (changes[K.mailInbox] || changes[K.mailBox] || changes[K.mailProvider]) refreshMail();
   if (changes[K.backendLast]) renderBackend(changes[K.backendLast].newValue || null);
   if (changes.ig_backend_probe) renderProbe(changes.ig_backend_probe.newValue || null);
+  if (changes[FB_KEYS.last]) renderFbState(changes[FB_KEYS.last].newValue || null);
 });
 
 /* ---------------- init ---------------- */
@@ -779,6 +915,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   await loadSaved();
   await loadSignup();
   await loadBackend();
+  await loadFb();
   await refreshMail();
   await renderTwofaCode();
   setInterval(renderTwofaCode, 1000);
