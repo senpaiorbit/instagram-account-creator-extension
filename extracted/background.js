@@ -617,6 +617,14 @@ const backendFetch = async (base, key, path, opts = {}) => {
     const text = await res.text();
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
+    if (res.status === 429 || (!res.ok && backendRateLimitSeconds(text))) {
+      const wait = backendRateLimitSeconds(text) || 8;
+      if ((opts.rateRetries || 0) < 3) {
+        pushLog("backend HTTP rate limit — waiting " + (wait + 1) + "s");
+        await sleep((wait + 1) * 1000);
+        return await backendFetch(base, key, path, { ...opts, rateRetries: (opts.rateRetries || 0) + 1 });
+      }
+    }
     if (!res.ok) throw new Error(backendErrorText(data, res.status));
     return data;
   } catch (e) {
@@ -644,16 +652,22 @@ const backendFlow = async (cfg, sessionId, steps, opts = {}) => {
     },
     timeout: 420000,
   });
-  try {
-    return await run();
-  } catch (e) {
-    if (backendBusyError(e)) {
-      await backendCancelBestEffort(cfg, sessionId);
-      await sleep(1500);
-      return await run();
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const flow = await run();
+      if (await backendWaitRateLimit(backendTexts(flow).join("\n"))) continue;
+      return flow;
+    } catch (e) {
+      if (backendBusyError(e)) {
+        await backendCancelBestEffort(cfg, sessionId);
+        await sleep(1500);
+        continue;
+      }
+      if (await backendWaitRateLimit(e && (e.message || String(e)))) continue;
+      throw e;
     }
-    throw e;
   }
+  return await run();
 };
 
 const backendMessages = (cfg, sessionId, after) =>
@@ -677,6 +691,39 @@ const backendBusyText = (text) =>
 
 const backendBusyError = (e) => backendBusyText(e && (e.message || e));
 
+/** Seconds to wait from a bot rate-limit message, or 0 when it is not one. */
+const backendRateLimitSeconds = (text) => {
+  const s = String(text || "");
+  if (!/too\s+many\s+requests|requests?\s+too\s+often|rate\s*limit|flood\s*wait|slow\s+down/i.test(s)) return 0;
+  const m = s.match(/wait\s+(\d+)\s*(?:sec|s\b|second)/i);
+  return m ? Math.max(1, Number(m[1])) : 8;
+};
+
+const backendWaitRateLimit = async (text) => {
+  const secs = backendRateLimitSeconds(text);
+  if (!secs) return false;
+  pushLog("backend rate limit — waiting " + (secs + 1) + "s");
+  await sleep((secs + 1) * 1000);
+  return true;
+};
+
+/** Collect text fields from a flow/message payload for rate-limit detection. */
+const backendTexts = (data) => {
+  const out = [];
+  const walk = (v) => {
+    if (v == null) return;
+    if (typeof v === "string") { out.push(v); return; }
+    if (Array.isArray(v)) { v.forEach(walk); return; }
+    if (typeof v === "object") {
+      for (const key of ["text", "message", "detail", "error", "reply", "messages", "steps"]) {
+        if (v[key] !== undefined) walk(v[key]);
+      }
+    }
+  };
+  walk(data);
+  return out;
+};
+
 const backendSendText = (cfg, sessionId, text, timeout = 45000) =>
   backendFetch(cfg.url, cfg.key, `/api/v1/sessions/${sessionId}/messages`, {
     method: "POST",
@@ -686,18 +733,29 @@ const backendSendText = (cfg, sessionId, text, timeout = 45000) =>
 
 /** Send a bot command and wait for its incoming reply. */
 const backendCommand = async (cfg, sessionId, text, timeout = 6000) => {
-  const before = await backendMessages(cfg, sessionId, await backendGetCursor()).catch(() => null);
-  if (before && before.next_cursor != null) await backendSetCursor(before.next_cursor);
-  await backendSendText(cfg, sessionId, text);
-  const found = await backendPollMessages(
-    cfg,
-    sessionId,
-    (all, batch) => (batch || []).find(
-      (m) => m && String(m.text || "").trim() && String(m.direction || "").toLowerCase() !== "out"
-    ) || null,
-    timeout
-  );
-  return found.hit ? String(found.hit.text || "").trim() : "";
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const before = await backendMessages(cfg, sessionId, await backendGetCursor()).catch(() => null);
+      if (before && before.next_cursor != null) await backendSetCursor(before.next_cursor);
+      await backendSendText(cfg, sessionId, text);
+      const found = await backendPollMessages(
+        cfg,
+        sessionId,
+        (all, batch) => (batch || []).find(
+          (m) => m && String(m.text || "").trim() && String(m.direction || "").toLowerCase() !== "out"
+        ) || null,
+        timeout,
+        { waitRateLimit: false }
+      );
+      const reply = found.hit ? String(found.hit.text || "").trim() : "";
+      if (await backendWaitRateLimit(reply)) continue;
+      return reply;
+    } catch (e) {
+      if (await backendWaitRateLimit(e && (e.message || String(e)))) continue;
+      throw e;
+    }
+  }
+  return "";
 };
 
 const BACKEND_CANCEL_COMMAND = "❌ Cancel";
@@ -793,7 +851,7 @@ const backendAccountFromFlow = (flow) => {
   return null;
 };
 
-const backendPollMessages = async (cfg, sessionId, predicate, timeout) => {
+const backendPollMessages = async (cfg, sessionId, predicate, timeout, opts = {}) => {
   const deadline = Date.now() + timeout;
   const seen = [];
   while (Date.now() < deadline) {
@@ -803,6 +861,11 @@ const backendPollMessages = async (cfg, sessionId, predicate, timeout) => {
     if (batch.length) {
       seen.push(...batch);
       await backendSetCursor((data && data.next_cursor) || after);
+      if (opts.waitRateLimit !== false) {
+        for (const message of batch) {
+          if (await backendWaitRateLimit(message && message.text)) break;
+        }
+      }
     }
     const hit = predicate ? predicate(seen, batch) : null;
     if (hit) return { hit, messages: seen };
@@ -878,9 +941,16 @@ const backendFindButton = (messages, re) => {
 
 const backendScanSession = async (cfg, sessionId, predicate, timeout) => {
   const deadline = Date.now() + timeout;
+  let seenCount = 0;
   while (Date.now() < deadline) {
     const data = await backendMessages(cfg, sessionId, 0).catch(() => null);
     const messages = (data && data.messages) || [];
+    if (messages.length > seenCount) {
+      for (const message of messages.slice(seenCount)) {
+        if (await backendWaitRateLimit(message && message.text)) break;
+      }
+      seenCount = messages.length;
+    }
     const hit = predicate ? predicate(messages) : null;
     if (hit) {
       if (data && data.next_cursor != null) await backendSetCursor(data.next_cursor);

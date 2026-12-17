@@ -40,8 +40,11 @@ of restarting the account. Backend restarts retry up to three times, and a
 successful restart resets the restart budget, so a long AFK session does not
 stop at the old three-restart limit. Unknown bridge errors are retried up to
 three times with a fresh session, fresh cookies/site storage and new account
-details from the bot. Known problems keep their normal fallbacks (code resend,
-alternate buttons, 2FA fallback and the verification-wall retry).
+details from the bot. If the bot replies **“⏳ You are making requests too often.
+Please wait 7 sec.”**, the extension waits that long plus one second and retries
+the request instead of treating the message as a code or answer. Known problems
+keep their normal fallbacks (code resend, alternate buttons, 2FA fallback and the
+verification-wall retry).
 
 ## Install
 
@@ -292,7 +295,7 @@ bridge directly from the service worker.
 | `test_bot_retry.py` | Verification wall retry, give-up, pause, cooldown (24 checks) |
 | `test_backend_preset.py` | Bot account info starts the signup, built-in key, test/stop calls (14 checks) |
 | `test_backend_2fa.py` | Bot supplies extra email and one-time codes; key sent once, success screen, Account registered button, report, ❌ Cancel and loop restart (18 checks) |
-| `test_backend_code.py` | Backend preset, real 📥 Get code button, bot code fills Instagram without a manual box (10 checks) |
+| `test_backend_code.py` | Backend preset, real 📥 Get code button, rate-limit wait and retry, bot code fills Instagram without a manual box (11 checks) |
 | `test_backend_force.py` | 💰 Balance, ❌ Cancel, ❌ Cancel Force stop, cookie clearing, rejected-code cookie retention, retries, restart budget reset and signup-page loop restart (22 checks) |
 | `test_code_rejected.py` | Rejected signup code restarts from the first page (5 checks) |
 | `test_page_error_restart.py` | Unknown page error visible for 10s restarts the flow (5 checks) |
@@ -334,7 +337,7 @@ The 2FA tests use the requested test key **`EHFT AKEF F5OO 5FR2`**
 - `test_mail_autofill.py` — 10/10
 - `test_backend_preset.py` — 14/14
 - `test_backend_2fa.py` — 18/18
-- `test_backend_code.py` — 10/10
+- `test_backend_code.py` — 11/11
 - `test_backend_force.py` — 22/22
 - `test_code_rejected.py` — 5/5
 - `test_page_error_restart.py` — 5/5

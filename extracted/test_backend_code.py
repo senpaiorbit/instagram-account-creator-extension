@@ -154,7 +154,7 @@ async def main():
 
         await ctx.route("https://www.instagram.com/**", handler)
 
-        bot = {"flows": [], "sent": [], "sessions": 0, "confirm": 0}
+        bot = {"flows": [], "sent": [], "sessions": 0, "confirm": 0, "rate_limited": 0}
         BASE = "https://telegram-userbot-bridge-dhcr.onrender.com"
 
         async def bridge(route):
@@ -187,6 +187,11 @@ async def main():
                     if "📥" not in label:
                         out = {"status": "completed", "next_cursor": 2, "steps": [
                             {"action": "click", "label": label, "status": "skipped", "codes": []}], "messages": []}
+                    elif bot["rate_limited"] == 0:
+                        bot["rate_limited"] += 1
+                        out = {"status": "completed", "next_cursor": 2, "steps": [
+                            {"action": "click", "label": label, "status": "done", "codes": [],
+                             "message": {"text": "⏳ You are making requests too often. Please wait 1 sec."}}], "messages": []}
                     else:
                         out = {"status": "completed", "next_cursor": 2, "steps": [
                             {"action": "click", "label": label, "status": "done", "codes": [],
@@ -287,6 +292,7 @@ async def main():
         check("bot code filled without a manual code box", advanced, "step=" + str(step))
         check("clicked the real 📥 Get code button", any("📥 Get code" in f for f in bot["flows"]), str(bot["flows"]))
         check("no skipped Get code click", not any(f == "Get code" for f in bot["flows"]), str(bot["flows"]))
+        check("rate limit message waited and retried", bot["rate_limited"] == 1, str(bot["rate_limited"]))
 
         # wait for the final screen
         done = False
