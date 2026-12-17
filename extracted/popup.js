@@ -544,10 +544,10 @@ $("backendForce").addEventListener("click", async () => {
   const r = await chrome.runtime.sendMessage({ action: "ig.backend.force" }).catch((e) => ({ ok: false, error: e.message }));
   if (r && r.ok) {
     renderBackend(r);
-    renderProbe({ command: "/force", reply: r.message || "stopped" });
+    renderProbe({ command: "❌ Cancel", reply: r.message || "stopped" });
     setStatus("All backend tasks stopped. Session and cookies cleared.", "warn");
   } else {
-    renderProbe({ command: "/force", error: (r && r.error) || "unknown" });
+    renderProbe({ command: "❌ Cancel", error: (r && r.error) || "unknown" });
     setStatus("Force stop failed: " + ((r && r.error) || "unknown"), "err");
   }
 });
