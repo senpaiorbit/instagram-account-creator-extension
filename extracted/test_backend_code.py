@@ -160,7 +160,7 @@ async def main():
         async def bridge(route):
             req = route.request
             url = req.url
-            if "/api/v1/sessions" in url and req.method == "POST" and url.rstrip("/").endswith("/sessions"):
+            if "/api/v1/sessions" in url and req.method == "POST" and url.split("?")[0].rstrip("/").endswith("/api/v1/sessions"):
                 bot["sessions"] += 1
                 await route.fulfill(status=201, content_type="application/json",
                                     body=json.dumps({"session_id": "s_code_%d" % bot["sessions"]}))

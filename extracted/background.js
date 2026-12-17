@@ -644,6 +644,9 @@ const backendTextError = (text, status) => {
   if (/^<!doctype html|^<html/i.test(value)) {
     return "Backend returned an HTML page instead of JSON (HTTP " + status + "). Check the Backend URL.";
   }
+  if (/AuthKeyDuplicatedError/i.test(value)) {
+    return "Backend Telegram session is duplicated. Regenerate its session string and restart the backend.";
+  }
   return value.length > 400 ? value.slice(0, 400) + "…" : value;
 };
 
@@ -1309,7 +1312,7 @@ const sendBackendCreate = async (tabId, account, restarts = 0) => {
 const backendPresetOnce = async (restarts = 0) => {
   const cfg = await backendConfig();
   if (!cfg.key) throw new Error("Backend X-Key is not configured.");
-  const session = await backendFetch(cfg.url, cfg.key, "/api/v1/sessions", {
+  const session = await backendFetch(cfg.url, cfg.key, "/api/v1/sessions?flow=IG", {
     method: "POST",
     body: { label: "ig-extension" },
     timeout: 45000,
@@ -1642,15 +1645,15 @@ const fbPresetOnce = async (opts = {}) => {
   await fbClearSiteData();
 
   const task = FB_TASK_LABELS[opts.task] || FB_TASK_LABELS.cookies;
-  const session = await backendFetch(cfg.url, cfg.key, "/api/v1/sessions", {
+  const session = await backendFetch(cfg.url, cfg.key, "/api/v1/sessions?flow=FB", {
     method: "POST",
-    body: { label: "fb-extension", target_bot: FB_TARGET_BOT },
+    body: { label: "fb-extension" },
     timeout: 45000,
   });
   const sessionId = session && session.session_id;
   if (!sessionId) throw new Error("Backend returned no session id");
   await chrome.storage.local.set({ fb_session: sessionId, fb_cursor: 0 });
-  pushLog("fb preset: session " + sessionId + " on @" + FB_TARGET_BOT);
+  pushLog("fb preset: session " + sessionId + " (flow=FB, @" + FB_TARGET_BOT + ")");
 
   const steps = [
     { action: "click", label: "Tasks ▸", wait_seconds: 8, optional: true },

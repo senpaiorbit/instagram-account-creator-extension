@@ -116,7 +116,7 @@ async def main():
             request = route.request
             url = request.url
             bridge.calls.append({"method": request.method, "url": url, "body": request.post_data})
-            if url.endswith("/api/v1/sessions"):
+            if url.split("?")[0].endswith("/api/v1/sessions"):
                 body = {"session_id": "s_fb_test", "status": "active", "target_bot": "EasyIncomeX0Bot"}
                 await route.fulfill(status=201, content_type="application/json", body=json.dumps(body))
                 return
@@ -287,9 +287,10 @@ document.getElementById('continue').onclick = () => {
         check("account is shown", "Sophie Pereira" in result and "sophie.pereira@outlook.com" in result)
         check("uid is shown", UID in result)
 
-        session_call = next((call for call in bridge.calls if call["url"].endswith("/api/v1/sessions")), None)
+        session_call = next((call for call in bridge.calls if call["url"].split("?")[0].endswith("/api/v1/sessions")), None)
         session_body = json.loads(session_call["body"]) if session_call and session_call["body"] else {}
-        check("session targets EasyIncomeX0Bot", session_body.get("target_bot") == "EasyIncomeX0Bot")
+        check("session uses FB flow", "flow=FB" in (session_call["url"] if session_call else ""))
+        check("session does not send target_bot", "target_bot" not in session_body)
 
         labels = [step.get("label") for step in (bridge.flow_steps[0] if bridge.flow_steps else [])]
         check(

@@ -254,6 +254,8 @@ The Create tab and the floating menu include a one-click preset for the Render
 bridge at `https://telegram-userbot-bridge-dhcr.onrender.com`.
 
 - **Backend URL** — prefilled with the bridge URL.
+- **Flow selector** — Instagram sessions use `?flow=IG`; Facebook sessions use
+  `?flow=FB`. Both use the same backend URL, X-Key, and 2FA key.
 - **X-Key** — built into this personal build. Leave the field blank to use it;
   typing a value overrides it. The `rnd_…` value is the backend's default
   **2FA key** (`DEFAULT_TWOFA_KEY`), not the API auth key.

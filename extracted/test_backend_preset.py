@@ -26,6 +26,10 @@ HEADLESS = os.environ.get("IG_TEST_HEADLESS") == "1"
 results = []
 
 
+def is_session_call(call):
+    return call["url"].split("?")[0].endswith("/api/v1/sessions")
+
+
 def check(name, ok, detail=""):
     results.append((name, ok, detail))
     print(("PASS  " if ok else "FAIL  ") + name + ((" :: " + detail) if detail else ""))
@@ -50,6 +54,7 @@ async def main():
 
         calls = []
         suspended = False
+        auth_duplicated = False
 
         async def handler(route):
             req = route.request
@@ -69,7 +74,16 @@ async def main():
                         "<body>This service has been suspended by its owner.</body></html>"
                     ),
                 )
-            elif req.url.endswith("/api/v1/sessions"):
+            elif auth_duplicated and req.url.endswith("/health"):
+                await route.fulfill(
+                    status=502,
+                    content_type="application/json",
+                    body=json.dumps({
+                        "error": "Telegram rejected the screen fetch (AuthKeyDuplicatedError)",
+                        "code": "telegram_error",
+                    }),
+                )
+            elif req.url.split("?")[0].endswith("/api/v1/sessions"):
                 body = {"session_id": "s_test1234", "status": "active"}
                 await route.fulfill(status=201, content_type="application/json", body=json.dumps(body))
             elif "/flows/create-task" in req.url:
@@ -167,20 +181,21 @@ async def main():
             "Daniel Berigep" in result and "beqigep" in result and "shaohao.nin@outlook.com" in result,
         )
 
-        first_session = next((c for c in calls if c["url"].endswith("/api/v1/sessions")), None)
+        first_session = next((c for c in calls if is_session_call(c)), None)
         check("built-in X-Key used", bool(first_session and len(first_session["key"] or "") == 64))
         check("client id sent", bool(first_session and first_session["client"] == "ig-extension"))
+        check("session uses IG flow", bool(first_session and "flow=IG" in first_session["url"]))
 
         # A typed key must override the built-in one.
         await popup.locator("#backendKey").fill("test-key")
-        before = len([c for c in calls if c["url"].endswith("/api/v1/sessions")])
+        before = len([c for c in calls if is_session_call(c)])
         await popup.locator("#backendRun").click()
         for _ in range(60):
-            now = len([c for c in calls if c["url"].endswith("/api/v1/sessions")])
+            now = len([c for c in calls if is_session_call(c)])
             if now > before:
                 break
             await popup.wait_for_timeout(250)
-        session_calls = [c for c in calls if c["url"].endswith("/api/v1/sessions")]
+        session_calls = [c for c in calls if is_session_call(c)]
         check("typed X-Key overrides the built-in one", session_calls[-1]["key"] == "test-key")
 
         flow_call = next((c for c in calls if "/flows/create-task" in c["url"]), None)
@@ -209,6 +224,21 @@ async def main():
         check(
             "suspended backend shows a clean error",
             "suspended by its owner" in status and "<!DOCTYPE" not in status,
+            status,
+        )
+
+        suspended = False
+        auth_duplicated = True
+        await popup.locator("#backendTest").click()
+        for _ in range(20):
+            text = await popup.locator("#backendStatus").inner_text()
+            if "failed" in text:
+                break
+            await popup.wait_for_timeout(250)
+        status = await popup.locator("#backendStatus").inner_text()
+        check(
+            "duplicated Telegram session shows a clean error",
+            "session is duplicated" in status and "AuthKeyDuplicatedError" not in status,
             status,
         )
 
