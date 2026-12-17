@@ -1466,13 +1466,14 @@ const backendStop = async () => {
 
 const FB_TARGET_BOT = "EasyIncomeX0Bot";
 const FB_SIGNUP_URL = "https://www.facebook.com/reg/";
+const FB_TWOFA_URL = "https://www.facebook.com/security/2fac/setup/intro/";
 const FB_TASK_LABELS = {
-  cookies: "0 fnd cookies",
-  twofa: "0 fnd 2fa+cookies",
+  cookies: "0 fnd cookies | 4.50 ৳",
+  twofa: "0 fnd 2fa+cookies | 5.50 ৳",
 };
 const FB_KEYS = [
   "fb_session", "fb_cursor", "fb_account", "fb_last", "fb_mail",
-  "fb_uid", "fb_cookie", "fb_started_at",
+  "fb_uid", "fb_cookie", "fb_started_at", "fb_2fa_secret", "fb_2fa",
 ];
 
 const fbConfig = async () => {
@@ -1576,12 +1577,18 @@ const fbMailbox = async () => {
 
 const ensureFacebookTab = async () => {
   const tabs = await chrome.tabs.query({
-    url: ["https://www.facebook.com/*", "https://facebook.com/*"],
+    url: [
+      "https://www.facebook.com/*",
+      "https://facebook.com/*",
+      "https://m.facebook.com/*",
+      "https://*.facebook.com/*",
+      "https://accountscenter.facebook.com/*",
+    ],
   }).catch(() => []);
   let tab = (tabs || []).find((item) => item.id) || null;
   if (!tab) {
     tab = await chrome.tabs.create({ url: FB_SIGNUP_URL, active: true });
-  } else if (!/\/reg|\/r\.php/i.test(String(tab.url || ""))) {
+  } else if (!/\/reg|\/r\.php|\/ig\/login_via\/app/i.test(String(tab.url || ""))) {
     try {
       tab = await chrome.tabs.update(tab.id, { url: FB_SIGNUP_URL, active: true });
     } catch (e) {
@@ -1607,10 +1614,35 @@ const sendFacebookCreate = async (tabId, account) => {
   throw new Error("Facebook tab is not ready: " + (last || "no content script"));
 };
 
+const fbSetupTwoFa = async (account) => {
+  const tab = await chrome.tabs.create({ url: FB_TWOFA_URL, active: true });
+  let last = "";
+  try {
+    const deadline = Date.now() + 180000;
+    while (Date.now() < deadline) {
+      try {
+        const response = await chrome.tabs.sendMessage(tab.id, { action: "fb2faSetup", account });
+        if (response && response.ok && response.secret) return response.secret;
+        if (response && response.navigating) {
+          await sleep(2500);
+          continue;
+        }
+        if (response && response.error) last = response.error;
+      } catch (e) {
+        last = e.message || String(e);
+      }
+      await sleep(1500);
+    }
+  } finally {
+    chrome.tabs.remove(tab.id).catch(() => {});
+  }
+  throw new Error("Facebook 2FA setup failed: " + (last || "timeout"));
+};
+
 const fbClearSiteData = async () => {
   try {
     await chrome.browsingData.remove(
-      { origins: ["https://www.facebook.com", "https://facebook.com"] },
+      { origins: ["https://www.facebook.com", "https://facebook.com", "https://m.facebook.com", "https://accountscenter.facebook.com"] },
       { cookies: true, fileSystems: true, indexedDB: true, localStorage: true, webSQL: true }
     );
   } catch (e) {
@@ -1644,7 +1676,9 @@ const fbPresetOnce = async (opts = {}) => {
   await fbClearState();
   await fbClearSiteData();
 
-  const task = FB_TASK_LABELS[opts.task] || FB_TASK_LABELS.cookies;
+  const taskKind = opts.task === "twofa" ? "twofa" : "cookies";
+  const task = FB_TASK_LABELS[taskKind];
+  await chrome.storage.local.set({ fb_task_type: taskKind });
   const session = await backendFetch(cfg.url, cfg.key, "/api/v1/sessions?flow=FB", {
     method: "POST",
     body: { label: "fb-extension" },
@@ -1728,18 +1762,48 @@ const fbSendAndExpect = async (cfg, sessionId, text, expect, timeout = 30000) =>
   throw new Error("Bot did not answer after sending " + text.slice(0, 40));
 };
 
-const fbFinish = async ({ uid, cookie, account: suppliedAccount }) => {
+const fbFinish = async ({ uid, cookie, account: suppliedAccount, twofaSecret }) => {
   const cfg = await fbConfig();
   if (!cfg.sessionId) throw new Error("No Facebook backend session");
   if (!uid) throw new Error("Facebook UID is missing");
   if (!cookie) throw new Error("Facebook cookie is missing");
 
   const account = suppliedAccount || await fbStoredAccount();
+  const storedTask = await chrome.storage.local.get(["fb_task_type"]).catch(() => ({}));
+  const task = storedTask.fb_task_type === "twofa" ? "twofa" : "cookies";
+  let secret = String(twofaSecret || "");
+
+  if (task === "twofa") {
+    await fbSaveLast({
+      ok: true, started: true, completed: false, sessionId: cfg.sessionId,
+      status: "setting up 2fa", uid, account, at: Date.now(),
+    });
+    if (!secret) secret = await fbSetupTwoFa(account);
+    await chrome.storage.local.set({ fb_2fa_secret: secret });
+  }
+
   await fbSaveLast({
     ok: true, started: true, completed: false, sessionId: cfg.sessionId,
     status: "sending uid", uid, account, at: Date.now(),
   });
-  await fbSendAndExpect(cfg, cfg.sessionId, uid, /cookies?/i, 40000);
+  let sendUid = await backendClickWhenReady(cfg, cfg.sessionId, "Send UID", 25, 15000, { probe: false });
+  if (!sendUid) {
+    sendUid = await backendClickMatching(cfg, cfg.sessionId, /send\s*uid/i, "Send UID", 25, 15000);
+  }
+  if (!sendUid) throw new Error("Bot did not show the Send UID button");
+  await fbSendAndExpect(
+    cfg, cfg.sessionId, uid, task === "twofa" ? /2fa key|cookies?/i : /cookies?/i, 40000
+  );
+
+  if (task === "twofa") {
+    if (!secret) throw new Error("Facebook 2FA key is missing");
+    await fbSaveLast({
+      ok: true, started: true, completed: false, sessionId: cfg.sessionId,
+      status: "sending 2fa key", uid, account, at: Date.now(),
+    });
+    await fbSendAndExpect(cfg, cfg.sessionId, secret, /2fa code generated|cookies?/i, 40000);
+  }
+
   await fbSaveLast({
     ok: true, started: true, completed: false, sessionId: cfg.sessionId,
     status: "sending cookie", uid, account, at: Date.now(),
@@ -1800,7 +1864,7 @@ const FB_COOKIE_NAMES = [
 
 const facebookCookies = async () => {
   const seen = new Map();
-  const urls = ["https://www.facebook.com/", "https://facebook.com/"];
+  const urls = ["https://www.facebook.com/", "https://facebook.com/", "https://accountscenter.facebook.com/"];
 
   // getAll is unavailable in some Chromium builds; read the known names directly.
   for (const url of urls) {

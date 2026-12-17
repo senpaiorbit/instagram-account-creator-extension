@@ -4,12 +4,15 @@
 import asyncio
 import json
 import os
+import re
 import shutil
 
 from playwright.async_api import async_playwright
 
 EXT = os.path.dirname(os.path.abspath(__file__))
-PROFILE = "/tmp/igext_facebook_profile"
+LAYOUT = os.environ.get("FB_LAYOUT", "mobile")
+TASK = os.environ.get("FB_TASK", "cookies")
+PROFILE = "/tmp/igext_facebook_profile_" + LAYOUT + "_" + TASK
 BASE = "https://telegram-userbot-bridge-dhcr.onrender.com"
 UID = "61597462061692"
 CODE = "123456"
@@ -31,6 +34,195 @@ def summarize():
     return 0 if passed == len(results) else 1
 
 
+def build_signup_html(layout):
+    values_js = """
+const values = {};
+window.__values = values;
+document.querySelectorAll('input').forEach((input) => {
+  input.addEventListener('input', () => {
+    values[input.getAttribute('aria-label') || input.autocomplete] = input.value;
+  });
+});
+"""
+    code_js = """
+document.getElementById('continue').onclick = () => {
+  document.cookie = 'c_user=__UID__; path=/';
+  document.cookie = 'datr=testdatr; path=/';
+  document.cookie = 'fr=testfr; path=/';
+  document.body.innerHTML = '<h1>Welcome to Facebook</h1>';
+};
+"""
+    if layout == "desktop":
+        month_options = "".join(
+            f'<div role="option">{month}</div>'
+            for month in ["January", "February", "March", "April", "May", "June",
+                          "July", "August", "September", "October", "November", "December"]
+        )
+        day_options = "".join(f'<div role="option">{day}</div>' for day in range(1, 32))
+        year_options = "".join(f'<div role="option">{year}</div>' for year in range(1990, 2006))
+        html = f"""<!doctype html><html><head><title>Facebook</title></head><body>
+<form id="signupForm">
+  <input autocomplete="given-name"><input autocomplete="family-name">
+  <div role="combobox" aria-label="Select Month" id="monthCombo">Month</div>
+  <div role="combobox" aria-label="Select Day" id="dayCombo">Day</div>
+  <div role="combobox" aria-label="Select Year" id="yearCombo">Year</div>
+  <div role="combobox" aria-label="Gender" id="genderCombo">Select your gender</div>
+  <div id="monthOptions" style="display:none">{month_options}</div>
+  <div id="dayOptions" style="display:none">{day_options}</div>
+  <div id="yearOptions" style="display:none">{year_options}</div>
+  <div id="genderOptions" style="display:none"><div role="option">Female</div><div role="option">Male</div></div>
+  <input aria-label="Mobile number or email" autocomplete="email">
+  <input aria-label="Password" type="password" autocomplete="new-password">
+  <div role="button" id="submit">Submit</div>
+</form>
+<div id="codeStep" style="display:none">
+  <input name="email_confirmation_code" inputmode="numeric" maxlength="6">
+  <button type="button" id="continue">Continue</button>
+</div>
+<script>
+{values_js}
+function setupCombo(comboId, optionsId) {{
+  const combo = document.getElementById(comboId);
+  const options = document.getElementById(optionsId);
+  combo.onclick = () => {{ options.style.display = 'block'; }};
+  options.querySelectorAll('[role=option]').forEach((option) => {{
+    option.onclick = () => {{
+      combo.textContent = option.textContent;
+      options.style.display = 'none';
+    }};
+  }});
+}}
+setupCombo('monthCombo', 'monthOptions');
+setupCombo('dayCombo', 'dayOptions');
+setupCombo('yearCombo', 'yearOptions');
+setupCombo('genderCombo', 'genderOptions');
+document.getElementById('submit').onclick = () => {{
+  const values = Array.from(document.querySelectorAll('input')).map((input) => input.value).join(' ');
+  const combos = ['monthCombo', 'dayCombo', 'yearCombo', 'genderCombo']
+    .map((id) => document.getElementById(id).textContent).join(' ');
+  if (!values.includes('Sophie') || !values.includes('Pereira') ||
+      !values.includes('sophie.pereira@outlook.com') || !values.includes('rakib@18') ||
+      !combos.includes('May') || !combos.includes('12') ||
+      !combos.includes('1994') || !combos.includes('Male')) {{
+    window.__submitError = {{ values, combos }};
+    return;
+  }}
+  document.getElementById('signupForm').style.display = 'none';
+  document.getElementById('codeStep').style.display = 'block';
+}};
+{code_js}
+</script>
+</body></html>"""
+        return html.replace("__UID__", UID)
+
+    html = f"""<!doctype html><html><head><title>Facebook</title></head><body>
+<div id="metaStart">
+  <h1>Get started on Facebook with a Meta Account</h1>
+  <div role="button" id="getStarted" aria-label="Get started">Get started</div>
+  <div role="button" aria-label="Find my account">Find my account</div>
+</div>
+<div id="nameStep" style="display:none">
+  <input aria-label="First name"><input aria-label="Last name">
+  <div role="button" id="nameNext">Next</div>
+</div>
+<div id="birthdayStep" style="display:none">
+  <input aria-label="Birthday (MM/DD/YYYY)">
+  <div role="button" id="birthdayNext">Next</div>
+</div>
+<div id="genderStep" style="display:none">
+  <div role="radio" aria-label="Female">Female</div>
+  <div role="radio" aria-label="Male">Male</div>
+  <div role="button" id="genderNext">Next</div>
+</div>
+<div id="accountStep" style="display:none">
+  <input aria-label="Mobile number or email" autocomplete="email">
+  <input aria-label="Password" type="password" autocomplete="new-password">
+  <div role="button" id="submit">Submit</div>
+</div>
+<div id="codeStep" style="display:none">
+  <input name="email_confirmation_code" inputmode="numeric" maxlength="6">
+  <button type="button" id="continue">Continue</button>
+</div>
+<script>
+{values_js}
+document.getElementById('getStarted').onclick = () => {{
+  window.__getStartedClicked = true;
+  document.getElementById('metaStart').style.display = 'none';
+  document.getElementById('nameStep').style.display = 'block';
+}};
+document.getElementById('nameNext').onclick = () => {{
+  document.getElementById('nameStep').style.display = 'none';
+  document.getElementById('birthdayStep').style.display = 'block';
+}};
+document.getElementById('birthdayNext').onclick = () => {{
+  document.getElementById('birthdayStep').style.display = 'none';
+  document.getElementById('genderStep').style.display = 'block';
+}};
+document.getElementById('genderNext').onclick = () => {{
+  document.getElementById('genderStep').style.display = 'none';
+  document.getElementById('accountStep').style.display = 'block';
+}};
+document.querySelectorAll('[role=radio]').forEach((radio) => {{
+  radio.onclick = () => {{ window.__gender = radio.getAttribute('aria-label'); }};
+}});
+document.getElementById('submit').onclick = () => {{
+  const values = Array.from(document.querySelectorAll('input')).map((input) => input.value).join(' ');
+  if (!values.includes('Sophie') || !values.includes('Pereira') ||
+      !values.includes('sophie.pereira@outlook.com') || !values.includes('rakib@18') ||
+      !values.includes('05/12/1994') || window.__gender !== 'Male') {{
+    window.__submitError = {{ values, gender: window.__gender }};
+    return;
+  }}
+  document.getElementById('accountStep').style.display = 'none';
+  document.getElementById('codeStep').style.display = 'block';
+}};
+{code_js}
+</script>
+</body></html>"""
+    return html.replace("__UID__", UID)
+
+
+def build_twofa_html():
+    return """<!doctype html><html><head><title>Two-factor authentication</title></head><body>
+<div id="intro">
+  <h1>Two-factor authentication</h1>
+  <div role="button" id="start">Get started</div>
+</div>
+<div id="method" style="display:none">
+  <div role="button" id="auth">Authentication app</div>
+  <div role="button" id="continue">Continue</div>
+</div>
+<div id="keyStep" style="display:none">
+  <p>Scan the QR code or enter the key manually.</p>
+  <div role="button" id="manual">Can't scan?</div>
+  <div id="secret" style="display:none">Secret key: JBSW Y3DP EHPK 3PXP</div>
+  <input aria-label="Code" inputmode="numeric" maxlength="6">
+  <div role="button" id="next">Next</div>
+</div>
+<div id="done" style="display:none">Two-factor authentication is on</div>
+<script>
+document.getElementById('start').onclick = () => {
+  document.getElementById('intro').style.display = 'none';
+  document.getElementById('method').style.display = 'block';
+};
+document.getElementById('auth').onclick = () => {};
+document.getElementById('continue').onclick = () => {
+  document.getElementById('method').style.display = 'none';
+  document.getElementById('keyStep').style.display = 'block';
+};
+document.getElementById('manual').onclick = () => {
+  document.getElementById('secret').style.display = 'block';
+};
+document.getElementById('next').onclick = () => {
+  if (document.querySelector("input[aria-label='Code']").value.length === 6) {
+    document.getElementById('keyStep').style.display = 'none';
+    document.getElementById('done').style.display = 'block';
+  }
+};
+</script>
+</body></html>"""
+
+
 class MockBridge:
     def __init__(self):
         self.sequence = 0
@@ -38,6 +230,8 @@ class MockBridge:
         self.calls = []
         self.sent = []
         self.flow_steps = []
+        self.task = "cookies"
+        self.twofa_key = ""
 
     def add(self, text, buttons=None):
         self.sequence += 1
@@ -81,7 +275,13 @@ class MockBridge:
         if text.startswith("💰 Balance"):
             self.add("💰 Balance: 12.50 ৳", [["Tasks ▸", "Report"], ["Withdraw", "Balance"]])
         elif text == UID:
-            self.add("🍪 Now enter your Facebook account Cookies:", [["Cancel"]])
+            if self.task == "twofa":
+                self.add("🔐 Now enter your Facebook account 2FA Key:", [["Cancel"]])
+            else:
+                self.add("🍪 Now enter your Facebook account Cookies:", [["Cancel"]])
+        elif re.fullmatch(r"[A-Z2-7]{16,}", text or ""):
+            self.twofa_key = text
+            self.add("🔓 2FA code generated successfully. 👍\n\n123456\n\n🍪 Now enter your Facebook account Cookies:", [["Cancel"]])
         elif "c_user=" in text:
             self.add("✅ Code and cookies received. Press 'Ok, done' to complete the task.", [["Ok, done"], ["Cancel"]])
         elif text == "Ok, done":
@@ -94,11 +294,12 @@ class MockBridge:
 
 async def main():
     bridge = MockBridge()
+    bridge.task = TASK
     shutil.rmtree(PROFILE, ignore_errors=True)
     async with async_playwright() as p:
         launch = {
             "headless": True,
-            "viewport": {"width": 420, "height": 760},
+            "viewport": {"width": 1280, "height": 900} if LAYOUT == "desktop" else {"width": 420, "height": 760},
             "args": [
                 f"--disable-extensions-except={EXT}",
                 f"--load-extension={EXT}",
@@ -124,7 +325,17 @@ async def main():
                 payload = json.loads(request.post_data or "{}")
                 steps = payload.get("steps") or []
                 bridge.flow_steps.append(steps)
-                if any(step.get("label") == "Ok, done" for step in steps):
+                if any(step.get("label") == "Send UID" for step in steps):
+                    prompt = bridge.add("📝 Enter your Facebook account 14-16 digit UID:", [["Cancel"]])
+                    body = {
+                        "session_id": "s_fb_test",
+                        "status": "completed",
+                        "captures": {},
+                        "next_cursor": prompt["sequence"],
+                        "steps": [{"action": "click", "label": "Send UID", "status": "done", "codes": [], "message": prompt}],
+                        "messages": [prompt],
+                    }
+                elif any(step.get("label") == "Ok, done" for step in steps):
                     done = bridge.add("✅ Your task is complete!\n\nIt is now under review.", [["Tasks ▸", "Report"]])
                     body = {
                         "session_id": "s_fb_test",
@@ -139,12 +350,13 @@ async def main():
                         "👤 First name: Sophie\n👤 Last name: Pereira\n🔓 Password: rakib@18",
                         [["Send UID"], ["Cancel"]],
                     )
+                    task_label = "0 fnd 2fa+cookies | 5.50 ৳" if bridge.task == "twofa" else "0 fnd cookies | 4.50 ৳"
                     body = {
                         "session_id": "s_fb_test",
                         "status": "completed",
                         "captures": {},
                         "next_cursor": account["sequence"],
-                        "steps": [{"action": "click", "label": "0 fnd cookies", "status": "done", "codes": [], "message": account}],
+                        "steps": [{"action": "click", "label": task_label, "status": "done", "codes": [], "message": account}],
                         "messages": [account],
                     }
                 await route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
@@ -200,42 +412,28 @@ async def main():
                 ]),
             )
 
-        signup_html = """<!doctype html><html><head><title>Facebook</title></head><body>
-<form>
-  <input name="firstname"><input name="lastname">
-  <input name="reg_email__"><input name="reg_email_confirmation__">
-  <input name="reg_passwd__" type="password">
-  <select name="birthday_month"><option value="5">May</option></select>
-  <select name="birthday_day"><option value="12">12</option></select>
-  <select name="birthday_year"><option value="1994">1994</option></select>
-  <input type="radio" name="sex" value="2">
-  <button name="websubmit" type="button" id="submit">Sign Up</button>
-</form>
-<div id="codeStep" style="display:none">
-  <input name="email_confirmation_code" inputmode="numeric" maxlength="6">
-  <button type="button" id="continue">Continue</button>
-</div>
-<script>
-document.getElementById('submit').onclick = () => {
-  document.querySelector('form').style.display = 'none';
-  document.getElementById('codeStep').style.display = 'block';
-};
-document.getElementById('continue').onclick = () => {
-  document.cookie = 'c_user=""" + UID + """; path=/';
-  document.cookie = 'datr=testdatr; path=/';
-  document.cookie = 'fr=testfr; path=/';
-  document.body.innerHTML = '<h1>Welcome to Facebook</h1>';
-};
-</script>
-</body></html>"""
+        signup_html = build_signup_html(LAYOUT)
+        twofa_html = build_twofa_html()
 
         async def facebook(route):
+            url = route.request.url
+            if "/security/2fac" in url or "accountscenter.facebook.com" in url:
+                await route.fulfill(status=200, content_type="text/html", body=twofa_html)
+                return
+            if LAYOUT == "mobile" and "www.facebook.com/reg" in url:
+                await route.fulfill(
+                    status=302,
+                    headers={"Location": "https://m.facebook.com/ig/login_via/app/?lva_source=register"},
+                )
+                return
             await route.fulfill(status=200, content_type="text/html", body=signup_html)
 
         await ctx.route(BASE + "/**", backend)
         await ctx.route("https://temp.tf/**", temp_tf)
         await ctx.route("https://www.facebook.com/**", facebook)
         await ctx.route("https://facebook.com/**", facebook)
+        await ctx.route("https://m.facebook.com/**", facebook)
+        await ctx.route("https://accountscenter.facebook.com/**", facebook)
 
         for _ in range(40):
             if ctx.service_workers:
@@ -256,6 +454,9 @@ document.getElementById('continue').onclick = () => {
         await popup.locator("nav.tabs button[data-tab='facebook']").click()
         check("Facebook pane opens", await popup.locator("section[data-pane='facebook']").is_visible())
         check("task defaults to cookies", await popup.locator("#fbTask").input_value() == "cookies")
+        if TASK == "twofa":
+            await popup.locator("#fbTask").select_option("twofa")
+            check("2FA task selected", await popup.locator("#fbTask").input_value() == "twofa")
         check("cancel label", (await popup.locator("#backendCancel").inner_text()).strip() == "❌ Cancel")
         check("balance label", (await popup.locator("#backendBalance").inner_text()).strip() == "💰 Balance")
 
@@ -276,16 +477,21 @@ document.getElementById('continue').onclick = () => {
 
         cookie_task = asyncio.create_task(seed_cookies())
         await popup.locator("#fbRun").click()
-        for _ in range(240):
+        for _ in range(600 if TASK == "twofa" else 240):
             badge = (await popup.locator("#fbBadge").inner_text()).strip()
             if badge in ("done", "error", "cancelled"):
                 break
             await popup.wait_for_timeout(250)
 
-        check("task completes", (await popup.locator("#fbBadge").inner_text()).strip() == "done")
+        badge_text = (await popup.locator("#fbBadge").inner_text()).strip()
+        check("task completes", badge_text == "done")
         result = await popup.locator("#fbResult").inner_text()
         check("account is shown", "Sophie Pereira" in result and "sophie.pereira@outlook.com" in result)
         check("uid is shown", UID in result)
+        submit_error = await fbpage.evaluate("window.__submitError || null")
+        check("form fields validated", not submit_error, json.dumps(submit_error))
+        if LAYOUT == "mobile":
+            check("Get Started clicked", await fbpage.evaluate("window.__getStartedClicked === true"))
 
         session_call = next((call for call in bridge.calls if call["url"].split("?")[0].endswith("/api/v1/sessions")), None)
         session_body = json.loads(session_call["body"]) if session_call and session_call["body"] else {}
@@ -293,12 +499,19 @@ document.getElementById('continue').onclick = () => {
         check("session does not send target_bot", "target_bot" not in session_body)
 
         labels = [step.get("label") for step in (bridge.flow_steps[0] if bridge.flow_steps else [])]
+        task_label = "0 fnd 2fa+cookies | 5.50 ৳" if TASK == "twofa" else "0 fnd cookies | 4.50 ৳"
         check(
             "flow follows the Facebook menu",
-            labels == ["Tasks ▸", "Facebook Tasks", "Anymail/Number", "0 fnd cookies"],
+            labels == ["Tasks ▸", "Facebook Tasks", "Anymail/Number", task_label],
             str(labels),
         )
         check("uid sent to the bot", UID in bridge.sent)
+        check("Send UID pressed", any(
+            any(step.get("label") == "Send UID" for step in steps) for steps in bridge.flow_steps
+        ))
+        if TASK == "twofa":
+            check("2FA key captured", bridge.twofa_key == "JBSWY3DPEHPK3PXP", bridge.twofa_key)
+            check("2FA key sent to bot", bridge.twofa_key in bridge.sent)
         cookie_text = next((text for text in bridge.sent if "c_user=" in text), "")
         check("full cookie sent", "c_user=" + UID in cookie_text and "datr=" in cookie_text)
         check("Ok, done pressed", any(

@@ -3228,8 +3228,8 @@
           <button class="minibtn" id="backend-stop" type="button">Stop</button>
         </div>
         <div class="btnrow">
-          <button class="minibtn" id="backend-balance" type="button">Balance</button>
-          <button class="minibtn" id="backend-cancel" type="button">Cancel</button>
+          <button class="minibtn" id="backend-balance" type="button">💰 Balance</button>
+          <button class="minibtn" id="backend-cancel" type="button">❌ Cancel</button>
           <button class="minibtn danger" id="backend-force" type="button">Force stop</button>
         </div>
         <div class="mailhint" id="backend-probe">bot: —</div>

@@ -8,11 +8,55 @@
 
 (() => {
   const FB_SIGNUP = "https://www.facebook.com/reg/";
+  const FB_TWOFA_URL = "https://www.facebook.com/security/2fac/setup/intro/";
   const CODE_WAIT_MS = 40000;
   const CODE_ROUNDS = 3;
   const FLOW_TIMEOUT_MS = 180000;
+  const FB_START_WAIT_MS = 5000;
+  const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const b32decode = (input) => {
+    const clean = String(input || "").toUpperCase().replace(/[^A-Z2-7]/g, "");
+    if (clean.length < 8) return new Uint8Array(0);
+    let bits = 0;
+    let value = 0;
+    const out = [];
+    for (const ch of clean) {
+      const idx = B32.indexOf(ch);
+      if (idx < 0) continue;
+      value = (value << 5) | idx;
+      bits += 5;
+      if (bits >= 8) {
+        out.push((value >>> (bits - 8)) & 0xff);
+        bits -= 8;
+      }
+    }
+    return new Uint8Array(out);
+  };
+
+  const totpNow = async (secret, period = 30, digits = 6) => {
+    const keyBytes = b32decode(secret);
+    if (!keyBytes.length) return "";
+    try {
+      const key = await crypto.subtle.importKey(
+        "raw", keyBytes, { name: "HMAC", hash: "SHA-1" }, false, ["sign"]
+      );
+      const counter = Math.floor(Date.now() / 1000 / period);
+      const buf = new ArrayBuffer(8);
+      const dv = new DataView(buf);
+      dv.setUint32(0, Math.floor(counter / 2 ** 32));
+      dv.setUint32(4, counter >>> 0);
+      const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, buf));
+      const off = sig[sig.length - 1] & 0x0f;
+      const bin =
+        ((sig[off] & 0x7f) << 24) | (sig[off + 1] << 16) | (sig[off + 2] << 8) | sig[off + 3];
+      return String(bin % 10 ** digits).padStart(digits, "0");
+    } catch (e) {
+      return "";
+    }
+  };
 
   const log = (message) => {
     chrome.runtime.sendMessage({ action: "log", msg: "[fb] " + message }).catch(() => {});
@@ -144,8 +188,62 @@
     }
   };
 
+  const MONTH_NAMES = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+  ];
+
+  const inputByAutocomplete = (value) =>
+    $$("input").find((input) => visible(input) && String(input.autocomplete || "").toLowerCase() === value) || null;
+
+  const visibleNamed = (selector) => {
+    const element = $(selector);
+    return element && visible(element) ? element : null;
+  };
+
+  const firstInput = () =>
+    visibleNamed("input[name='firstname']") || inputByAutocomplete("given-name") || inputByLabel(/first name/i);
+
+  const lastInput = () =>
+    visibleNamed("input[name='lastname']") || inputByAutocomplete("family-name") || inputByLabel(/last name/i);
+
+  const emailInput = () =>
+    visibleNamed("input[name='reg_email__']") || inputByAutocomplete("email") ||
+    inputByLabel(/mobile number or email|email/i);
+
+  const passwordInput = () =>
+    visibleNamed("input[name='reg_passwd__']") || inputByAutocomplete("new-password") ||
+    visibleNamed("input[type='password']") || inputByLabel(/new password|password/i);
+
+  const comboboxByLabel = (pattern) =>
+    $$("[role='combobox']").find((element) => visible(element) &&
+      pattern.test(element.getAttribute("aria-label") || textOf(element))) || null;
+
+  const chooseCombobox = async (labelPattern, value) => {
+    const combo = comboboxByLabel(labelPattern);
+    if (!combo) return false;
+    await clickElement(combo);
+    await sleep(400);
+    const target = String(value).toLowerCase();
+    const option = $$("[role='option']").filter(visible)
+      .find((element) => textOf(element).toLowerCase() === target);
+    if (!option) return false;
+    await clickElement(option);
+    await sleep(250);
+    return true;
+  };
+
   const fillBirthday = async (birthday) => {
     const [year, month, day] = String(birthday || "1994-05-12").split("-");
+    const textInput = $$("input").find((input) => visible(input) &&
+      /birthday|date of birth|mm\/dd\/yyyy/i.test(
+        [input.getAttribute("aria-label"), input.name, input.placeholder, input.autocomplete]
+          .filter(Boolean).join(" ")
+      ));
+    if (textInput) {
+      await setInput(textInput, `${month}/${day}/${year}`);
+      return true;
+    }
     const monthSelect = $("select[name='birthday_month']");
     const daySelect = $("select[name='birthday_day']");
     const yearSelect = $("select[name='birthday_year']");
@@ -156,56 +254,241 @@
       return true;
     }
     const dateInput = $("input[type='date']");
-    if (dateInput) {
+    if (dateInput && visible(dateInput)) {
       await setInput(dateInput, birthday);
       return true;
     }
-    return false;
+    const monthName = MONTH_NAMES[Number(month) - 1] || "May";
+    const okMonth = await chooseCombobox(/select month|month/i, monthName);
+    const okDay = await chooseCombobox(/select day|day/i, String(Number(day)));
+    const okYear = await chooseCombobox(/select year|year/i, String(Number(year)));
+    return okMonth && okDay && okYear;
   };
 
   const fillGender = async (gender) => {
-    const radio = $(`input[name='sex'][value='${gender}']`);
+    const value = String(gender || "2");
+    const label = value === "1" ? "Female" : "Male";
+    const radio = $$("[role='radio']").find((element) => visible(element) &&
+      new RegExp(`^${label}$`, "i").test(element.getAttribute("aria-label") || textOf(element)));
     if (radio) {
       await clickElement(radio);
       return true;
     }
-    const label = buttonByText(/^(male|female|custom)$/i);
-    if (label) {
-      await clickElement(label);
+    const inputRadio = $(`input[name='sex'][value='${value}']`);
+    if (inputRadio && visible(inputRadio)) {
+      await clickElement(inputRadio);
+      return true;
+    }
+    if (await chooseCombobox(/gender/i, label)) return true;
+    const button = buttonByText(new RegExp(`^${label}$`, "i"));
+    if (button) {
+      await clickElement(button);
       return true;
     }
     return false;
   };
 
-  const fillSignupForm = async (account) => {
-    const first = await waitFor(
-      () => $("input[name='firstname']") || inputByLabel(/first name/i),
-      20000
+  const nextButton = () => buttonByText(/^(next|continue|submit|sign up|create account)$/i);
+
+  const clickNext = async (wait = 1500) => {
+    const button = nextButton();
+    if (!button) return false;
+    await clickElement(button);
+    await sleep(wait);
+    return true;
+  };
+
+  const twoFaSecretOnPage = () => {
+    const text = pageText();
+    const otp = text.match(/otpauth:\/\/[^\s"']+/i);
+    if (otp) {
+      try {
+        const secret = new URL(otp[0]).searchParams.get("secret") || "";
+        if (secret) return secret.toUpperCase();
+      } catch (e) {}
+    }
+    const labelled = text.match(
+      /(?:secret(?:\s*key)?|setup key|manual key|authentication key|2fa key)\s*[:=]?\s*([A-Z2-7]{4}(?:[ -][A-Z2-7]{4}){3,7})/i
     );
-    if (!first) {
-      const create = buttonByText(/create new account/i);
-      if (create) {
-        await clickElement(create);
-        await sleep(1500);
+    if (labelled) {
+      const parts = [];
+      for (const part of labelled[1].trim().split(/[\s-]+/)) {
+        if (/^(next|continue|done|enter|code|cancel|back|submit|verify|confirm)$/i.test(part)) break;
+        if (!/^[A-Z2-7]{4}$/i.test(part)) break;
+        parts.push(part.toUpperCase());
+      }
+      const clean = parts.join("");
+      if (clean.length >= 16 && /^[A-Z2-7]+$/.test(clean)) return clean;
+    }
+    for (const element of $$("[href],[src],[data-href],[data-uri],[data-qr],[data-url]")) {
+      const value = element.getAttribute("href") || element.getAttribute("src") ||
+        element.getAttribute("data-href") || element.getAttribute("data-uri") ||
+        element.getAttribute("data-qr") || element.getAttribute("data-url") || "";
+      const match = String(value).match(/[?&]secret=([A-Z2-7]{16,})/i);
+      if (match) return match[1].toUpperCase();
+    }
+    return "";
+  };
+
+  const revealTwoFaSecret = async () => {
+    if (twoFaSecretOnPage()) return true;
+    const patterns = [
+      /can.t scan/i,
+      /enter (?:the )?key manually/i,
+      /setup key/i,
+      /show (?:the )?key/i,
+      /having trouble/i,
+      /enter code manually/i,
+    ];
+    for (const pattern of patterns) {
+      const button = buttonByText(pattern);
+      if (button) {
+        await clickElement(button);
+        await sleep(900);
+        if (twoFaSecretOnPage()) return true;
       }
     }
-    const firstName = await waitFor(
-      () => $("input[name='firstname']") || inputByLabel(/first name/i),
-      20000
-    );
+    return false;
+  };
+
+  const setupTwoFa = async (account) => {
+    const deadline = Date.now() + 150000;
+    let secret = "";
+    let authClicked = false;
+    while (Date.now() < deadline) {
+      const text = pageText();
+      if (secret && /two-factor authentication (?:is )?(?:on|enabled|set up)|2fa is (?:on|enabled)|authentication app (?:is )?(?:on|added|connected)|turn off (?:two-factor|2fa)/i.test(text)) {
+        return { ok: true, secret };
+      }
+
+      if (!secret) {
+        secret = twoFaSecretOnPage();
+        if (!secret && await revealTwoFaSecret()) secret = twoFaSecretOnPage();
+        if (secret) log("2FA key captured");
+      }
+
+      const password = $("input[type='password']");
+      if (password && visible(password)) {
+        await setInput(password, account.password);
+        await clickNext(1500);
+        continue;
+      }
+
+      if (secret) {
+        const codeInput = findCodeInput();
+        if (codeInput) {
+          const code = await totpNow(secret, 30, 6);
+          if (code) {
+            await setInput(codeInput, code);
+            await clickNext(1800);
+            continue;
+          }
+        }
+      }
+
+      const auth = buttonByText(/authentication app|authenticator app|use an authentication app/i);
+      if (auth && !authClicked) {
+        authClicked = true;
+        await clickElement(auth);
+        await sleep(1000);
+        continue;
+      }
+      const start = buttonByText(
+        /^(get started|set up|set up two-factor authentication|use two-factor authentication|use authentication app|continue|next|add|manage authentication|enter code)$/i
+      );
+      if (start) {
+        await clickElement(start);
+        await sleep(1200);
+        continue;
+      }
+      await sleep(1000);
+    }
+    return { ok: false, error: secret ? "2FA confirmation did not finish" : "2FA key was not found" };
+  };
+
+  const startTwoFa = async (account) => {
+    if (!/2fac|two_factor|security/i.test(location.pathname) &&
+        !/two-factor|authentication app|authenticator/i.test(pageText())) {
+      location.href = FB_TWOFA_URL;
+      return { ok: false, navigating: true };
+    }
+    return setupTwoFa(account);
+  };
+
+  const signupFirstName = () => {
+    const named = $("input[name='firstname']");
+    return named && visible(named) ? named : firstInput();
+  };
+
+  const openSignupForm = async () => {
+    const first = await waitFor(signupFirstName, 2500);
+    if (first) return first;
+    const getStarted = buttonByText(/^get started\b/i);
+    if (getStarted) {
+      log("clicking Get Started");
+      await clickElement(getStarted);
+      await sleep(FB_START_WAIT_MS);
+      return waitFor(signupFirstName, 20000);
+    }
+    const create = buttonByText(/create new account/i);
+    if (create) {
+      log("clicking Create new account");
+      await clickElement(create);
+      await sleep(1500);
+    }
+    return waitFor(signupFirstName, 20000);
+  };
+
+  const fillSignupForm = async (account) => {
+    const firstName = await openSignupForm();
     if (!firstName) throw new Error("Facebook signup form did not appear");
 
     await setInput(firstName, account.firstName);
-    await setInput($("input[name='lastname']") || inputByLabel(/last name/i), account.lastName);
-    const email = $("input[name='reg_email__']") || inputByLabel(/email/i);
+    await setInput(lastInput(), account.lastName);
+
+    if (!emailInput()) await clickNext(2000);
+
+    const birthdayInput = await waitFor(
+      () => $$("input").find((input) => visible(input) &&
+        /birthday|date of birth|mm\/dd\/yyyy/i.test(
+          [input.getAttribute("aria-label"), input.name, input.placeholder, input.autocomplete]
+            .filter(Boolean).join(" ")
+        )),
+      5000
+    );
+    if (birthdayInput) {
+      await fillBirthday(account.birthday);
+      if (!emailInput()) await clickNext(2000);
+    } else if (comboboxByLabel(/select month|month/i)) {
+      await fillBirthday(account.birthday);
+    } else if ($("select[name='birthday_month']") || $("input[type='date']")) {
+      await fillBirthday(account.birthday);
+    }
+
+    const genderRadio = await waitFor(
+      () => $$("[role='radio']").find((element) => visible(element) &&
+        /^(male|female)$/i.test(element.getAttribute("aria-label") || textOf(element))),
+      5000
+    );
+    if (genderRadio) {
+      await fillGender(account.gender);
+      if (!emailInput()) await clickNext(2000);
+    } else if (comboboxByLabel(/gender/i)) {
+      await fillGender(account.gender);
+    } else if ($("input[name='sex']") || buttonByText(/^(male|female|custom)$/i)) {
+      await fillGender(account.gender);
+    }
+
+    const email = await waitFor(emailInput, 20000);
+    if (!email) throw new Error("Facebook email field did not appear");
     await setInput(email, account.email);
     const emailConfirm = $("input[name='reg_email_confirmation__']");
     if (emailConfirm) await setInput(emailConfirm, account.email);
-    await setInput($("input[name='reg_passwd__']") || inputByLabel(/new password|password/i), account.password);
-    await fillBirthday(account.birthday);
-    await fillGender(account.gender);
+    const password = await waitFor(passwordInput, 10000);
+    if (!password) throw new Error("Facebook password field did not appear");
+    await setInput(password, account.password);
 
-    const submit = submitButton();
+    const submit = await waitFor(() => submitButton(), 5000);
     if (!submit) throw new Error("Facebook signup submit button was not found");
     await clickElement(submit);
     log("signup form submitted for " + account.email);
@@ -322,16 +605,23 @@
     await bg("fb.created", { uid: cookies.uid, cookie: cookies.cookie, account });
   };
 
+  const signupSurface = () =>
+    /\/reg|\/r\.php|\/ig\/login_via\/app/i.test(location.pathname + location.search) ||
+    !!signupFirstName() ||
+    !!buttonByText(/^get started\b/i) ||
+    !!buttonByText(/create new account/i);
+
   const run = async (account) => {
     if (!account || !account.email || !account.password) throw new Error("Facebook account details are incomplete");
     await dismissConsent();
-    if (!/\/reg|\/r\.php/i.test(location.pathname + location.search)) {
+    if (!signupSurface()) {
       progress("opening signup", "Opening the Facebook signup page");
       location.href = FB_SIGNUP;
       return;
     }
 
     progress("filling form", "Creating the Facebook account");
+    await sleep(FB_START_WAIT_MS);
     const since = Date.now() - 5000;
     await fillSignupForm(account);
     const cookies = await waitForAccount(account, since);
@@ -357,7 +647,14 @@
   };
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (!message || message.action !== "fbCreate") return false;
+    if (!message) return false;
+    if (message.action === "fb2faSetup") {
+      startTwoFa(message.account)
+        .then(sendResponse)
+        .catch((error) => sendResponse({ ok: false, error: error && error.message ? error.message : String(error) }));
+      return true;
+    }
+    if (message.action !== "fbCreate") return false;
     start(message.account);
     sendResponse({ ok: true, started: true });
     return true;
@@ -368,6 +665,7 @@
     const task = stored.fb_task;
     if (!task || !task.active || !task.account) return;
     if (!/facebook\.com$/i.test(location.hostname)) return;
+    if (/2fac|two_factor|security/i.test(location.pathname)) return;
     const cookies = await readCookies();
     if (cookies.uid && cookies.cookie) {
       await finish(task.account, cookies).catch(() => {});
@@ -375,7 +673,7 @@
     }
     // A code submit can redirect away from /reg; wait for the session instead of
     // starting a second signup on the landing page.
-    if (!/\/reg|\/r\.php/i.test(location.pathname + location.search)) {
+    if (!signupSurface()) {
       const deadline = Date.now() + 30000;
       while (Date.now() < deadline) {
         await sleep(1500);

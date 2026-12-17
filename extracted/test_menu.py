@@ -150,8 +150,8 @@ async def main():
 
         check(
             "backend bot commands are in the menu",
-            (await page.locator("#backend-balance").inner_text()).strip() == "Balance"
-            and (await page.locator("#backend-cancel").inner_text()).strip() == "Cancel"
+            (await page.locator("#backend-balance").inner_text()).strip() == "💰 Balance"
+            and (await page.locator("#backend-cancel").inner_text()).strip() == "❌ Cancel"
             and (await page.locator("#backend-force").inner_text()).strip() == "Force stop",
         )
         check("backend loop toggle is in the menu", await page.locator("#backend-loop").is_checked())
