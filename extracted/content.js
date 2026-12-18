@@ -3721,7 +3721,12 @@
     const botBox = byId("backend-bot");
     if (botBox) {
       botBox.addEventListener("change", async () => {
-        try { await chrome.storage.local.set({ ig_bot: botBox.value }); } catch (e) {}
+        try {
+          await chrome.storage.local.set({ ig_bot: botBox.value });
+          if (["Taskl1_bot", "taskazk_bot"].includes(botBox.value)) {
+            await chrome.storage.local.set({ ig_mail_provider: "instatempmail" });
+          }
+        } catch (e) {}
         toast("Instagram bot: @" + botBox.value, "warn");
       });
     }

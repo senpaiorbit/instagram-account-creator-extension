@@ -621,7 +621,12 @@ $("backendStop").addEventListener("click", async () => {
 });
 
 for (const id of ["backendUrl", "backendKey", "backendTwofa", "backendBot"]) {
-  $(id).addEventListener("change", saveBackend);
+  $(id).addEventListener("change", async () => {
+    await saveBackend();
+    if (id === "backendBot" && ["Taskl1_bot", "taskazk_bot"].includes($("backendBot").value)) {
+      await chrome.storage.local.set({ [K.mailProvider]: "instatempmail" });
+    }
+  });
 }
 
 $("backendLoop").addEventListener("change", async () => {

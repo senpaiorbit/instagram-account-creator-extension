@@ -1239,7 +1239,10 @@ const backendInstagramCookie = async () => {
 };
 
 const backendSubmitCookie = async (cfg, sessionId, supplied) => {
-  const cookie = String(supplied || "").trim() || await backendInstagramCookie();
+  let cookie = String(supplied || "").trim();
+  if (!cookie || !/(^|;\s*)sessionid=/.test(cookie)) {
+    cookie = await backendInstagramCookie();
+  }
   if (!cookie) throw new Error("Instagram cookie is empty");
   if (!/(^|;\s*)sessionid=/.test(cookie)) {
     throw new Error("Instagram cookie has no sessionid");

@@ -300,7 +300,8 @@ bridge at `https://telegram-userbot-bridge-dhcr.onrender.com`.
   `@taskazk_bot`. `@PayGoeasy_bot` supplies the email and keeps the original
   behavior. `@Taskl1_bot` and `@taskazk_bot` are cookie-only: their account
   details contain no email, so the extension creates an Instagram Temp Mail
-  address automatically and reads the signup code from it.
+  address automatically and reads the signup code from it. These two bots skip
+  2FA and receive the cookie directly.
 - **X-Key** — built into this personal build. Leave the field blank to use it;
   typing a value overrides it. The `rnd_…` value is the backend's default
   **2FA key** (`DEFAULT_TWOFA_KEY`), not the API auth key.
