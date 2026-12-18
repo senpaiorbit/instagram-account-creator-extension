@@ -316,6 +316,7 @@ bridge directly from the service worker.
 | `test_profile_human_wall.py` | 5-second checker restarts on the profile human wall (4 checks) |
 | `test_facebook_flow.py` | Facebook mobile/desktop signup, page-based fallback, date/error recovery, terms/save prompts, real-style confirmation page, mobile cookie handling, stuck-signup retry and floating log (19–26 checks) |
 | `test_facebook_live_smoke.py` | Real Facebook `/reg` DOM: fills name, birthday, gender, email and password; blocks every POST so no account is created; `FB_LIVE_RETRY=1` proves a stuck page reloads `/reg` and retries the whole signup (16–18 checks) |
+| `test_facebook_live_finish.py` | Optional live profile: reads real `c_user`/`xs`, sends the exact UID and full cookie through the bot protocol against a local mock, and completes `Ok, done` (7 checks) |
 
 
 ## Testing
