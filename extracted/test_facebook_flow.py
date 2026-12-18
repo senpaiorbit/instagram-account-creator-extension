@@ -17,6 +17,7 @@ MOBILE_STEP = os.environ.get("FB_MOBILE_STEP") == "1"
 DATE_INPUT = os.environ.get("FB_DATE_INPUT") == "1"
 ERROR_ONCE = os.environ.get("FB_ERROR_ONCE") == "1"
 TERMS_AFTER_CODE = os.environ.get("FB_TERMS_AFTER_CODE") == "1"
+COOKIE_DOMAIN = os.environ.get("FB_COOKIE_DOMAIN", ".facebook.com")
 PROFILE = "/tmp/igext_facebook_profile_" + LAYOUT + "_" + TASK
 BASE = "https://telegram-userbot-bridge-dhcr.onrender.com"
 UID = "61597462061692"
@@ -588,9 +589,9 @@ async def main():
             for _ in range(240):
                 if await fbpage.locator("#codeStep").is_visible():
                     await ctx.add_cookies([
-                        {"name": "c_user", "value": UID, "domain": ".facebook.com", "path": "/"},
-                        {"name": "datr", "value": "testdatr", "domain": ".facebook.com", "path": "/"},
-                        {"name": "fr", "value": "testfr", "domain": ".facebook.com", "path": "/"},
+                        {"name": "c_user", "value": UID, "domain": COOKIE_DOMAIN, "path": "/"},
+                        {"name": "datr", "value": "testdatr", "domain": COOKIE_DOMAIN, "path": "/"},
+                        {"name": "fr", "value": "testfr", "domain": COOKIE_DOMAIN, "path": "/"},
                     ])
                     return
                 await asyncio.sleep(0.25)

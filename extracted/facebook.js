@@ -512,10 +512,15 @@
     buttonByText(/^get started\b/i) || buttonByText(/create new account/i);
 
   const agreeButton = () =>
-    buttonByText(/^(i agree|agree|accept|allow all|ok)$/i);
+    buttonByText(/^(i agree|agree|accept|allow all|ok|got it)$/i) ||
+    buttonByText(/i agree/i);
 
   const dismissButton = () =>
-    buttonByText(/^(not now|not right now|later|skip|no thanks)$/i);
+    buttonByText(/^(not now|not right now|later|skip|no thanks|close|dismiss)$/i) ||
+    buttonByText(/not now/i);
+
+  const safeButton = () =>
+    buttonByText(/^(continue|next|ok|got it|done|allow|accept|agree|i agree|not now|not right now|skip|later|close|dismiss)$/i);
 
   const handlePagePrompts = async () => {
     const agree = agreeButton();
@@ -643,10 +648,17 @@
     }
 
     if (!pageHasFields(state)) {
-      await sleep(1500);
-      const again = pageFacts();
-      if (!again.error && !again.code && !again.start && !again.agree && !again.dismiss &&
-          !pageHasFields(again)) return "done";
+      const safe = safeButton();
+      if (safe) {
+        log("Facebook page: clicking " + textOf(safe));
+        await clickElement(safe);
+        await waitFor(() => pageLabel(pageFacts()) !== pageLabel(state), 2000, 150);
+        return "retry";
+      }
+      await sleep(1200);
+      const cookies = await bg("fb.cookies");
+      if (cookies && cookies.ok !== false && cookies.uid) return "done";
+      log("Facebook page: no fields or button — waiting for the page to settle");
     }
     return "wait";
   };
@@ -655,7 +667,7 @@
     const firstName = await openSignupForm();
     if (!firstName) throw new Error("Facebook signup form did not appear");
 
-    const deadline = Date.now() + 120000;
+    const deadline = Date.now() + 90000;
     let lastPage = "";
     for (let step = 0; step < 60 && Date.now() < deadline; step++) {
       await dismissConsent();
@@ -828,10 +840,31 @@
     if (running) return;
     running = true;
     try {
-      await chrome.storage.local.set({ fb_task: { active: true, account, at: Date.now() } });
+      const stored = await chrome.storage.local.get(["fb_task"]).catch(() => ({}));
+      const attempt = Number((stored.fb_task && stored.fb_task.attempt) || 0);
+      await chrome.storage.local.set({ fb_task: { active: true, account, attempt, at: Date.now() } });
       await run(account);
     } catch (error) {
       const message = error && error.message ? error.message : String(error);
+      const cookies = await readCookies().catch(() => ({ uid: "", cookie: "" }));
+      if (cookies.uid && cookies.cookie) {
+        await finish(account, cookies).catch(() => {});
+        return;
+      }
+      const fatal = /email is already|suspended|disabled|confirm your identity|invalid password/i.test(message);
+      const stored = await chrome.storage.local.get(["fb_task"]).catch(() => ({}));
+      const attempt = Number((stored.fb_task && stored.fb_task.attempt) || 0);
+      if (!fatal && attempt < 2) {
+        const next = attempt + 1;
+        log("flow retry " + next + "/2 after: " + message);
+        progress("retrying", "Retrying Facebook signup (" + next + "/2)");
+        await chrome.storage.local.set({
+          fb_task: { active: true, account, attempt: next, at: Date.now() },
+        });
+        await sleep(1200);
+        location.href = FB_SIGNUP;
+        return;
+      }
       log("flow stopped: " + message);
       progress("error", message);
       await chrome.storage.local.set({ fb_task: { active: false, account, error: message, at: Date.now() } });

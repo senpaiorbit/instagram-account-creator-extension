@@ -1871,7 +1871,12 @@ const FB_COOKIE_NAMES = [
 
 const facebookCookies = async () => {
   const seen = new Map();
-  const urls = ["https://www.facebook.com/", "https://facebook.com/", "https://accountscenter.facebook.com/"];
+  const urls = [
+    "https://www.facebook.com/",
+    "https://m.facebook.com/",
+    "https://facebook.com/",
+    "https://accountscenter.facebook.com/",
+  ];
 
   // getAll is unavailable in some Chromium builds; read the known names directly.
   for (const url of urls) {
