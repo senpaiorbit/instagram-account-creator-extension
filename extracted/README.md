@@ -235,9 +235,11 @@ The wizard loop also has broad fallbacks for email, code, password, birthday,
 name, username, terms and unknown intermediate pages.
 
 Facebook signup uses **15 May 1993** (`1993-05-15`) as the date of birth. The
-Facebook worker fills both three-combobox and three-`select` birthday layouts,
-and types `15/05/1993` into a free-text date field. If the birthday page does not
-advance, the page checker retries the whole signup from `/reg`.
+Facebook worker fills three-combobox, three-`select`, mobile `input[type=date]`
+and free-text date layouts, and types `15/05/1993` where a text field is used.
+It also ignores birthday/date fields when looking for the email confirmation
+code, so a mobile DOB page cannot be mistaken for the code page. If the birthday
+page does not advance, the page checker retries the whole signup from `/reg`.
 
 ## Mail service
 
@@ -267,6 +269,11 @@ bridge at `https://telegram-userbot-bridge-dhcr.onrender.com`.
   **2FA key** (`DEFAULT_TWOFA_KEY`), not the API auth key.
 - **2FA key** — prefilled with `rnd_XKCMd5WEk1pekpjGO1uvohiBOEpB`; sent as
   `/key <2fa key>` by the preset.
+
+Starting a preset now stops any stale active bridge sessions for this client
+before creating a new one. This clears the “Another session is awaiting a
+Telegram reply. Retry shortly.” lock, including after a previous run was
+interrupted.
 
 If the backend responds with a **Service Suspended** page, the Render service is
 offline. Restore or redeploy it, or enter its new URL in the popup. The extension

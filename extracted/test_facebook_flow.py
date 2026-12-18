@@ -20,6 +20,7 @@ TERMS_AFTER_CODE = os.environ.get("FB_TERMS_AFTER_CODE") == "1"
 COOKIE_DOMAIN = os.environ.get("FB_COOKIE_DOMAIN", ".facebook.com")
 RETRY_ONCE = os.environ.get("FB_RETRY_ONCE") == "1"
 CONFIRM_PAGE = os.environ.get("FB_CONFIRM_PAGE") == "1"
+DOB_CODE_CONFLICT = os.environ.get("FB_DOB_CODE_CONFLICT") == "1"
 PROFILE = "/tmp/igext_facebook_profile_" + LAYOUT + "_" + TASK
 BASE = "https://telegram-userbot-bridge-dhcr.onrender.com"
 UID = "61597462061692"
@@ -180,6 +181,7 @@ document.getElementById('submit').onclick = () => {{
 </div>"""
 
     birthday_value = "1993-05-15" if DATE_INPUT else "15/05/1993"
+    birthday_conflict = '<input aria-label="Confirmation code" maxlength="6">' if DOB_CODE_CONFLICT else ""
     birthday_pattern = r"/^\d{4}-\d{2}-\d{2}$/" if DATE_INPUT else r"/^\d{2}\/\d{2}\/\d{4}$/"
     html = rf"""<!doctype html><html><head><title>Facebook</title></head><body>
 <div id="metaStart">
@@ -193,6 +195,7 @@ document.getElementById('submit').onclick = () => {{
 </div>
 <div id="birthdayStep" style="display:none">
   <input {'type="date" aria-label="Date of birth (0 years old)"' if DATE_INPUT else 'aria-label="Date of birth (DD/MM/YYYY)"'}>
+  {birthday_conflict}
   <div id="birthdayError" style="display:none">Please enter a valid date of birth.</div>
   <div role="button" id="birthdayNext">Next</div>
 </div>

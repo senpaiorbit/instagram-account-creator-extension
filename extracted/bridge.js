@@ -299,6 +299,38 @@
     return res && res.ok ? res.data : null;
   };
 
+  /** Stop every active session owned by this client. */
+  const stopAll = async (cfg) => {
+    const stopped = [];
+    if (cfg.api === "legacy") {
+      const one = await stop(cfg);
+      return one ? [one] : [];
+    }
+    const previous = cfg.sessionId;
+    cfg.sessionId = "";
+    await storageSet({ [cfg.sessionKey]: "", [cfg.cursorKey]: 0 });
+    for (let i = 0; i < 8; i++) {
+      let res;
+      try {
+        res = await request(cfg, "/api/v1/session", {
+          method: "POST", flow: cfg.flow, type: "stop", timeout: 20000,
+        });
+      } catch (e) {
+        break;
+      }
+      if (!res.ok || !res.data || !res.data.session_id) break;
+      stopped.push(res.data.session_id);
+      await sleep(120);
+    }
+    if (!stopped.length && previous) {
+      cfg.sessionId = previous;
+      const one = await stop(cfg);
+      if (one) stopped.push(one.session_id || previous);
+      cfg.sessionId = "";
+    }
+    return stopped;
+  };
+
   const templateStore = async () => {
     const r = await storageGet([TEMPLATE_KEY]);
     return { ...(r[TEMPLATE_KEY] || {}) };
@@ -478,7 +510,7 @@
 
   globalThis.Bridge = {
     DEFAULT_URL, DEFAULT_KEY, DEFAULT_TWOFA, TEMPLATE_KEY, API_KEY,
-    config, ensureSession, send, sendTemplate, messages, poll, stop, click, clickMatching, cancel,
+    config, ensureSession, send, sendTemplate, messages, poll, stop, stopAll, click, clickMatching, cancel,
     runFlow, runTemplate, installTemplates, registerTemplates, templateStore,
     interpolate, codeFrom, findButton, rateSeconds, busy, errorText, sleep,
   };

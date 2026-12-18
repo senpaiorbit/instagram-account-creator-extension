@@ -103,6 +103,16 @@
     /confirmemail|confirm_email|confirmation/i.test(location.pathname + location.search) ||
     /enter the confirmation code|confirmation code/i.test(pageText());
 
+  const inputHint = (input) => [
+    input.name, input.id, input.getAttribute("aria-label"),
+    input.placeholder, input.autocomplete,
+  ].filter(Boolean).join(" ");
+
+  const birthdayLikeInput = (input) => Boolean(input) && (
+    String(input.type || "").toLowerCase() === "date" ||
+    /birthday|date of birth|birth date|\bdob\b|(?:^|\s)date(?:\s|$)|mm\/dd\/yyyy|dd\/mm\/yyyy/i.test(inputHint(input))
+  );
+
   const findCodeInput = () => {
     const named = [
       $("input[name='email_confirmation_code']"),
@@ -110,14 +120,17 @@
       $("input[autocomplete='one-time-code']"),
     ].find(visible);
     if (named) return named;
-    const described = $$("input").find((input) => visible(input) && (
-      /code|confirmation/i.test([input.name, input.id, input.getAttribute("aria-label"), input.placeholder].filter(Boolean).join(" ")) ||
-      String(input.inputMode || "").toLowerCase() === "numeric" ||
-      input.maxLength === 6
+    const described = $$("input").find((input) => visible(input) && !birthdayLikeInput(input) && (
+      /code|confirmation/i.test(inputHint(input)) ||
+      (confirmationPage() && (
+        String(input.inputMode || "").toLowerCase() === "numeric" ||
+        input.maxLength === 6
+      ))
     ));
     if (described) return described;
     if (confirmationPage()) {
-      return $$("input").find((input) => visible(input) && !/hidden|password|checkbox|radio|submit/i.test(input.type || "")) || null;
+      return $$("input").find((input) => visible(input) && !birthdayLikeInput(input) &&
+        !/hidden|password|checkbox|radio|submit/i.test(input.type || "")) || null;
     }
     return null;
   };
@@ -186,11 +199,19 @@
     return true;
   };
 
-  const birthdayInput = () => $$("input").find((input) => visible(input) &&
-    /birthday|date of birth|mm\/dd\/yyyy|dd\/mm\/yyyy/i.test(
-      [input.getAttribute("aria-label"), input.name, input.placeholder, input.autocomplete]
-        .filter(Boolean).join(" ")
-    )) || null;
+  const birthdayInput = () => {
+    const direct = $$("input").find((input) => visible(input) &&
+      /birthday|date of birth|birth date|\bdob\b|(?:^|\s)date(?:\s|$)|mm\/dd\/yyyy|dd\/mm\/yyyy/i.test(
+        [input.getAttribute("aria-label"), input.name, input.placeholder, input.autocomplete]
+          .filter(Boolean).join(" ")
+      ));
+    if (direct) return direct;
+    if (!/what.s your (?:date of birth|birthday)|choose your date of birth/i.test(pageText())) return null;
+    return $$("input").find((input) => visible(input) &&
+      !/hidden|password|email|checkbox|radio|submit|search/i.test(input.type || "") &&
+      !/email/i.test(input.name || "")
+    ) || null;
+  };
 
   const dateInput = () => $$("input[type='date']").find(visible) || null;
 
@@ -655,7 +676,7 @@
     const state = pageFacts();
     log("Facebook page: " + pageLabel(state));
 
-    if (state.code) return "code";
+    if (state.code && !state.birthday) return "code";
     if (state.error) return await handlePageError(account, state.error);
     if (state.mobile) {
       if (await switchToEmailSignup()) return "retry";

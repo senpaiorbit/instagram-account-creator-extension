@@ -1347,6 +1347,14 @@ const backendStopSession = async (cfg) => {
   }
 };
 
+const backendStopAllSessions = async (cfg) => {
+  try {
+    return await Bridge.stopAll(cfg);
+  } catch (e) {
+    return [];
+  }
+};
+
 const backendForce = async (opts = {}) => {
   const cfg = await backendConfig();
   let reply = "";
@@ -1444,9 +1452,12 @@ const sendBackendCreate = async (tabId, account, restarts = 0) => {
 const backendPresetOnce = async (restarts = 0) => {
   const cfg = await backendConfig();
   if (!cfg.key) throw new Error("Backend X-Key is not configured.");
+  const stale = await backendStopAllSessions(cfg);
+  if (stale.length) pushLog("backend preset: stopped stale sessions " + stale.join(", "));
   cfg.sessionId = "";
   const sessionId = await Bridge.ensureSession(cfg);
   await Bridge.registerTemplates(cfg);
+  if (stale.length) await backendCancelBotFlow(cfg, sessionId, 5000).catch(() => {});
   await chrome.storage.local.set({
     ig_backend_session: sessionId,
     ig_backend_cursor: 0,
@@ -1507,10 +1518,10 @@ const backendPreset = async (opts = {}) => {
       pushLog("backend preset attempt " + attempt + " failed: " + msg);
       if (busy) {
         const cfg = await backendConfig();
-        if (cfg.sessionId) {
-          await backendCancelBotFlow(cfg, cfg.sessionId, 5000);
-          await backendStopSession(cfg);
-        }
+        if (cfg.sessionId) await backendCancelBotFlow(cfg, cfg.sessionId, 5000).catch(() => {});
+        await backendStopAllSessions(cfg);
+        await chrome.storage.local.remove(["ig_backend_session", "ig_backend_cursor"]).catch(() => {});
+        await sleep(2000);
       } else if (!known) {
         pushLog("backend preset: unknown error — clearing session, cookies and state");
         await backendResetForRetry();
