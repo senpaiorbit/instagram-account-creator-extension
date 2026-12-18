@@ -199,9 +199,30 @@
       [select.name, select.id, select.getAttribute("aria-label")].filter(Boolean).join(" ")
     )) || null;
 
+  const birthdayParts = (birthday) => {
+    const raw = String(birthday || "1993-05-15").trim();
+    const iso = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    if (iso) return { year: iso[1], month: iso[2].padStart(2, "0"), day: iso[3].padStart(2, "0") };
+    const dmy = raw.match(/^(\d{1,2})[\/. -](\d{1,2})[\/. -](\d{4})$/);
+    if (dmy) return { year: dmy[3], month: dmy[2].padStart(2, "0"), day: dmy[1].padStart(2, "0") };
+    return { year: "1993", month: "05", day: "15" };
+  };
+
+  const selectByOption = async (select, wanted) => {
+    if (!select || !select.options) return false;
+    const match = [...select.options].find((option) => {
+      const text = String(option.textContent || "").trim().toLowerCase();
+      const value = String(option.value || "").trim().toLowerCase();
+      return wanted.some((item) => text === item.toLowerCase() || value === item.toLowerCase());
+    });
+    if (!match) return false;
+    await setSelect(select, match.value);
+    return Boolean(select.value);
+  };
+
   const fillBirthday = async (birthday) => {
-    const iso = String(birthday || "1994-05-12");
-    const [year, month, day] = iso.split("-");
+    const { year, month, day } = birthdayParts(birthday);
+    const iso = `${year}-${month}-${day}`;
     const date = dateInput();
     if (date) {
       await setInput(date, iso);
@@ -217,19 +238,29 @@
         textInput.getAttribute("aria-label"), textInput.name,
         textInput.placeholder, textInput.autocomplete,
       ].filter(Boolean).join(" ");
-      const dayFirst = /dd\s*[\/.-]\s*mm/i.test(hint) || /day\s*[\/.-]\s*month/i.test(hint);
+      const dayFirst = Number(day) > 12 ||
+        /dd\s*[\/.-]\s*mm/i.test(hint) || /day\s*[\/.-]\s*month/i.test(hint);
       await setInput(textInput, dayFirst ? `${day}/${month}/${year}` : `${month}/${day}/${year}`);
       return Boolean(textInput.value);
     }
-    const monthSelect = $("select[name='birthday_month']") || birthdaySelect("month");
-    const daySelect = $("select[name='birthday_day']") || birthdaySelect("day");
-    const yearSelect = $("select[name='birthday_year']") || birthdaySelect("year");
+
+    const allSelects = $$("select").filter(visible);
+    const monthSelect = $("select[name='birthday_month']") || birthdaySelect("month") ||
+      allSelects.find((select) => [...select.options].some((option) =>
+        /^(january|february|march|april|may|june|july|august|september|october|november|december)$/i.test(String(option.textContent || "").trim())
+      ));
+    const daySelect = $("select[name='birthday_day']") || birthdaySelect("day") ||
+      allSelects.find((select) => [...select.options].some((option) => /^(1|15|31)$/.test(String(option.value || option.textContent || "").trim())));
+    const yearSelect = $("select[name='birthday_year']") || birthdaySelect("year") ||
+      allSelects.find((select) => [...select.options].some((option) => /^19\d\d$/.test(String(option.value || option.textContent || "").trim())));
     if (monthSelect && daySelect && yearSelect) {
-      await setSelect(monthSelect, String(Number(month)));
-      await setSelect(daySelect, String(Number(day)));
-      await setSelect(yearSelect, String(Number(year)));
+      const monthName = MONTH_NAMES[Number(month) - 1] || "May";
+      await selectByOption(monthSelect, [monthName, month, String(Number(month))]);
+      await selectByOption(daySelect, [String(Number(day)), day]);
+      await selectByOption(yearSelect, [year]);
       return Boolean(monthSelect.value && daySelect.value && yearSelect.value);
     }
+
     const monthName = MONTH_NAMES[Number(month) - 1] || "May";
     const okMonth = await chooseCombobox(/select month|month/i, monthName);
     const okDay = await chooseCombobox(/select day|day/i, String(Number(day)));
@@ -687,7 +718,7 @@
       if (lastPage && current === lastPage) {
         unchanged += 1;
         log("Facebook page unchanged — retrying " + current);
-        await sleep(PAGE_CHECK_MS);
+        for (let tick = 0; tick < PAGE_CHECK_MS / 500; tick++) await sleep(500);
         if (unchanged >= 4) throw new Error("Facebook signup page is stuck");
       } else {
         unchanged = 0;

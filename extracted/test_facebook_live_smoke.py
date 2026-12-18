@@ -25,7 +25,7 @@ ACCOUNT = {
     "lastName": "Proof",
     "email": "live.proof@example.com",
     "password": "LiveProof123!",
-    "birthday": "1994-05-12",
+    "birthday": "1993-05-15",
     "gender": "2",
 }
 

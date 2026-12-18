@@ -49,6 +49,14 @@ const MAIL_PROVIDERS = {
     auto: true,
     kind: "api",
   },
+  mailcx: {
+    id: "mailcx",
+    label: "mail.cx — uqu.me inbox",
+    short: "mail.cx",
+    auto: true,
+    kind: "api",
+    inboxUrl: "https://mail.cx/",
+  },
   custom: {
     id: "custom",
     label: "Custom — my own email (type codes manually)",
@@ -84,13 +92,15 @@ const stripHtml = (html) =>
     .replace(/\s+/g, " ")
     .trim();
 
-/** 6- and 8-digit codes, most relevant first. */
+/** 5- to 8-digit codes, most relevant first. */
 const extractCodes = (text) => {
   const out = [];
   const s = String(text || "");
-  const near = s.matchAll(/(?:code|confirmation|verification|verify|otp|2fa)[^0-9]{0,40}(\d{6}|\d{8})/gi);
+  const subject = s.match(/(\d{5,8})\s+is your\s+(?:facebook\s+)?(?:confirmation|verification|security|login)\s+code/i);
+  if (subject && !out.includes(subject[1])) out.push(subject[1]);
+  const near = s.matchAll(/(?:code|confirmation|verification|verify|otp|2fa)[^0-9]{0,40}(\d{5,8})/gi);
   for (const m of near) if (!out.includes(m[1])) out.push(m[1]);
-  const all = s.match(/\b(?:\d{6}|\d{8})\b/g) || [];
+  const all = s.match(/\b\d{5,8}\b/g) || [];
   for (const c of all) if (!out.includes(c)) out.push(c);
   return out;
 };
@@ -497,6 +507,99 @@ const mailTmInbox = async (box) => {
   return out;
 };
 
+/* ---------------- mail.cx (same-origin REST API) ---------------- */
+
+const MAILCX = {
+  base: "https://mail.cx",
+  clientKey: "ig_mailcx_client",
+  domains: ["uqu.me", "ddker.com", "9k3r.com"],
+};
+
+const mailcxClient = async () => {
+  const stored = await chrome.storage.local.get([MAILCX.clientKey]);
+  if (stored[MAILCX.clientKey]) return stored[MAILCX.clientKey];
+  const id = (crypto.randomUUID && crypto.randomUUID()) || ("ig-" + rand(24));
+  await chrome.storage.local.set({ [MAILCX.clientKey]: id });
+  return id;
+};
+
+const mailcxFetch = async (path, opts = {}, attempt = 0) => {
+  const client = await mailcxClient();
+  const res = await fetch(MAILCX.base + path, {
+    ...opts,
+    cache: "no-store",
+    headers: {
+      Accept: "application/json",
+      "X-Client-ID": client,
+      ...(opts.headers || {}),
+    },
+  });
+  if (res.status === 429 && attempt < 2) {
+    const wait = Math.min(15, Math.max(3, Number(res.headers.get("Retry-After") || 0) || 5));
+    pushLog("mail.cx rate limit — waiting " + wait + "s");
+    await sleep(wait * 1000);
+    return mailcxFetch(path, opts, attempt + 1);
+  }
+  if (!res.ok) throw new Error("mail.cx HTTP " + res.status);
+  return res.json();
+};
+
+const mailcxConfig = async () => {
+  try {
+    const data = await mailcxFetch("/v1/config");
+    const domains = (data.system_domains || []).map((item) => item.domain).filter(Boolean);
+    return { domains: domains.length ? domains : MAILCX.domains, defaultDomain: (data.system_domains || []).find((item) => item.default)?.domain || domains[0] || "uqu.me" };
+  } catch (e) {
+    return { domains: MAILCX.domains, defaultDomain: "uqu.me" };
+  }
+};
+
+const mailcxNew = async () => {
+  const cfg = await mailcxConfig();
+  return "ig" + rand(10) + "@" + cfg.defaultDomain;
+};
+
+const mailcxText = (value, depth = 0) => {
+  if (depth > 4 || value == null) return "";
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return value.map((item) => mailcxText(item, depth + 1)).join("\n");
+  if (typeof value !== "object") return String(value);
+  const keys = ["subject", "from_name", "from_email", "preview_text", "text_body", "html_body", "text", "body", "html"];
+  const parts = keys.map((key) => value[key]).filter(Boolean).map((item) => mailcxText(item, depth + 1));
+  return parts.join("\n");
+};
+
+const MAILCX_CACHE = new Map();
+
+const mailcxInbox = async (email) => {
+  const cached = MAILCX_CACHE.get(email);
+  const cacheTtl = cached && cached.messages.length ? 10000 : 3000;
+  if (cached && Date.now() - cached.at < cacheTtl) return cached.messages;
+
+  const data = await mailcxFetch("/v1/inbox/" + encodeURIComponent(email) + "?wait=0");
+  const list = (Array.isArray(data.emails) ? data.emails : []).slice().sort((a, b) => {
+    const score = (item) => /\b\d{5,8}\b.*\b(?:confirmation|verification|login|security)\b.*\bcode\b/i.test(String(item.subject || "")) ? 1 : 0;
+    return score(b) - score(a);
+  });
+  const out = [];
+  for (const item of list.slice(0, 8)) {
+    let text = mailcxText(item);
+    if (!extractCodes(text).length && item.id) {
+      try {
+        text += "\n" + mailcxText(await mailcxFetch("/v1/email/" + encodeURIComponent(item.id)));
+      } catch (e) { /* keep preview */ }
+    }
+    out.push({
+      from: item.from_email || item.from_name || "",
+      subject: item.subject || "",
+      text,
+      at: Date.parse(item.created_at || item.createdAt) || 0,
+    });
+  }
+  MAILCX_CACHE.set(email, { at: Date.now(), messages: out });
+  return out;
+};
+
 /* ---------------- unified inbox read ---------------- */
 
 const readInbox = async () => {
@@ -548,9 +651,25 @@ const readInbox = async () => {
   if (provider === "mailtm" && (!box || box.provider !== provider || !box.email || !box.password)) {
     box = await saveBox({ provider, ...(await mailTmNew()) });
   }
+  if (provider === "mailcx" && (!box || box.provider !== provider || !box.email)) {
+    box = await saveBox({ provider, email: await mailcxNew() });
+  }
   if (!box || !box.email) throw new Error("no mailbox yet — press New address");
 
-  const messages = provider === "tempmail" ? await tempTfInbox(box.email) : await mailTmInbox(box);
+  let messages;
+  try {
+    messages = provider === "tempmail" ? await tempTfInbox(box.email)
+      : provider === "mailcx" ? await mailcxInbox(box.email)
+      : await mailTmInbox(box);
+  } catch (e) {
+    if (provider === "mailcx") {
+      const r = await chrome.storage.local.get([MK.inbox]);
+      const prev = r[MK.inbox] || {};
+      pushLog("mail.cx read failed (" + e.message + ") — keeping previous codes");
+      return { ok: true, provider, stale: true, codes: prev.codes || [], messages: prev.messages || [], email: box.email };
+    }
+    throw e;
+  }
   const codes = [];
   for (const m of messages) {
     for (const c of extractCodes([m.subject, m.text].filter(Boolean).join("\n"))) {
@@ -590,6 +709,14 @@ const createMailbox = async (provider) => {
   if (provider === "tempmail") {
     const email = await tempTfNew();
     if (!email) throw new Error("temp.tf returned no address");
+    await saveBox({ provider, email });
+    await chrome.storage.local.set({
+      [MK.inbox]: { provider, email, codes: [], messages: [], updatedAt: Date.now() },
+    });
+    return { ok: true, email, provider };
+  }
+  if (provider === "mailcx") {
+    const email = await mailcxNew();
     await saveBox({ provider, email });
     await chrome.storage.local.set({
       [MK.inbox]: { provider, email, codes: [], messages: [], updatedAt: Date.now() },
@@ -1555,7 +1682,7 @@ const fbFindAccount = async (cfg, sessionId, timeout) => {
 
 const fbMailbox = async () => {
   const preferred = await getProviderId();
-  const candidates = [preferred, "tempmail", "instatempmail"].filter(
+  const candidates = [preferred, "tempmail", "instatempmail", "mailcx"].filter(
     (id, index, list) => MAIL_PROVIDERS[id] && MAIL_PROVIDERS[id].auto && list.indexOf(id) === index
   );
   let lastError = "";
@@ -1694,7 +1821,7 @@ const fbPresetOnce = async (opts = {}) => {
     lastName: details.lastName || "Smith",
     password: details.password,
     email: box.email,
-    birthday: "1994-05-12",
+    birthday: "1993-05-15",
     gender: "2",
   };
   await chrome.storage.local.set({
@@ -2276,7 +2403,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({ ok: true });
           return;
         }
-        const urls = { tempmail: "https://temp.tf/", mailtm: "https://mail.tm/", custom: "" };
+        const urls = { tempmail: "https://temp.tf/", mailtm: "https://mail.tm/", mailcx: "https://mail.cx/", custom: "" };
         const url = urls[provider];
         if (!url) { sendResponse({ ok: false, error: "nothing to open" }); return; }
         await chrome.tabs.create({ url });

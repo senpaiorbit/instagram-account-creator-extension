@@ -234,6 +234,11 @@ inputs. It then:
 The wizard loop also has broad fallbacks for email, code, password, birthday,
 name, username, terms and unknown intermediate pages.
 
+Facebook signup uses **15 May 1993** (`1993-05-15`) as the date of birth. The
+Facebook worker fills both three-combobox and three-`select` birthday layouts,
+and types `15/05/1993` into a free-text date field. If the birthday page does not
+advance, the page checker retries the whole signup from `/reg`.
+
 ## Mail service
 
 Popup → **Mail**, or the **Mail service** dropdown in the floating menu:
@@ -244,6 +249,7 @@ Popup → **Mail**, or the **Mail service** dropdown in the floating menu:
 | **Instagram Temp Mail** | `instatempmail.com` Livewire API | fetched and filled automatically |
 | **temp.tf** | Outlook inbox API | fetched and filled automatically |
 | **mail.tm** | free mailbox API | fetched and filled automatically |
+| **mail.cx** | `uqu.me` disposable inbox API | fetched and filled automatically, including 5-digit Facebook codes |
 
 The choice is stored in `ig_mail_provider`; the address and messages live in
 `ig_mail_box` / `ig_mail_inbox`.
@@ -314,7 +320,7 @@ bridge directly from the service worker.
 | `test_code_rejected.py` | Rejected signup code restarts from the first page (5 checks) |
 | `test_page_error_restart.py` | Unknown page error visible for 10s restarts the flow (5 checks) |
 | `test_profile_human_wall.py` | 5-second checker restarts on the profile human wall (4 checks) |
-| `test_facebook_flow.py` | Facebook mobile/desktop signup, page-based fallback, date/error recovery, terms/save prompts, real-style confirmation page, mobile cookie handling, stuck-signup retry and floating log (19–26 checks) |
+| `test_facebook_flow.py` | Facebook mobile/desktop signup, page-based fallback, date/error recovery, terms/save prompts, real-style confirmation page, mobile cookie handling, stuck-signup retry and floating log (20–26 checks) |
 | `test_facebook_live_smoke.py` | Real Facebook `/reg` DOM: fills name, birthday, gender, email and password; blocks every POST so no account is created; `FB_LIVE_RETRY=1` proves a stuck page reloads `/reg` and retries the whole signup (16–18 checks) |
 | `test_facebook_live_finish.py` | Optional live profile: reads real `c_user`/`xs`, sends the exact UID and full cookie through the bot protocol against a local mock, and completes `Ok, done` (7 checks) |
 

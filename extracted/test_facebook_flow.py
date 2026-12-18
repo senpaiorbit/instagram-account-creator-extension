@@ -142,8 +142,8 @@ document.getElementById('submit').onclick = () => {{
     .map((id) => document.getElementById(id).textContent).join(' ');
   if (!values.includes('Sophie') || !values.includes('Pereira') ||
       !values.includes('sophie.pereira@outlook.com') || !values.includes('rakib@18') ||
-      !combos.includes('May') || !combos.includes('12') ||
-      !combos.includes('1994') || !combos.includes('Male')) {{
+      !combos.includes('May') || !combos.includes('15') ||
+      !combos.includes('1993') || !combos.includes('Male')) {{
     window.__submitError = {{ values, combos }};
     return;
   }}
@@ -179,7 +179,7 @@ document.getElementById('submit').onclick = () => {{
   <div role="button" id="submit">Submit</div>
 </div>"""
 
-    birthday_value = "1994-05-12" if DATE_INPUT else "12/05/1994"
+    birthday_value = "1993-05-15" if DATE_INPUT else "15/05/1993"
     birthday_pattern = r"/^\d{4}-\d{2}-\d{2}$/" if DATE_INPUT else r"/^\d{2}\/\d{2}\/\d{4}$/"
     html = rf"""<!doctype html><html><head><title>Facebook</title></head><body>
 <div id="metaStart">
@@ -616,7 +616,7 @@ async def main():
 
         cookie_task = asyncio.create_task(seed_cookies())
         await popup.locator("#fbRun").click()
-        for _ in range(600 if TASK == "twofa" else 240):
+        for _ in range(600 if TASK == "twofa" else 600):
             badge = (await popup.locator("#fbBadge").inner_text()).strip()
             if badge in ("done", "error", "cancelled"):
                 break
