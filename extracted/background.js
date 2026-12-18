@@ -1363,8 +1363,8 @@ const backendForce = async (opts = {}) => {
     const returned = await backendCancelBotFlow(cfg, cfg.sessionId, 8000);
     reply = returned.reply;
     error = returned.error;
-    await backendStopSession(cfg);
   }
+  await backendStopAllSessions(cfg);
   await backendWipeTabs(opts);
   if (!opts.keepCookies) await backendClearCookies();
   await backendClearSiteData(opts);
@@ -1407,7 +1407,7 @@ const backendResetForRetry = async () => {
   if (cfg.sessionId) {
     await backendCancelBotFlow(cfg, cfg.sessionId, 5000);
   }
-  await backendStopSession(cfg);
+  await backendStopAllSessions(cfg);
   await Promise.all([backendWipeTabs(), backendClearCookies(), backendClearSiteData()]);
   await backendClearState();
 };
@@ -1574,8 +1574,8 @@ const backendNextAccount = async () => {
     // Return the bot to its menu before requesting the next account details.
     await sleep(3000);
     await backendCancelBotFlow(cfg, cfg.sessionId, 5000);
-    await backendStopSession(cfg);
   }
+  await backendStopAllSessions(cfg);
   await Promise.all([backendWipeTabs(), backendClearCookies(), backendClearSiteData(), backendDetachTabs()]);
   await backendClearState();
   await chrome.storage.local.set({ ig_backend_restarts: 0 });
