@@ -16,6 +16,7 @@ Run:  xvfb-run -a python3 test_mail_api.py
 import asyncio
 import json
 import os
+import re
 import ssl
 import subprocess
 import sys
@@ -53,7 +54,14 @@ SIGNUP_HTML = """<!doctype html>
   <div class="step" data-step="1" hidden>
     <h2>Enter confirmation code</h2>
     <p>We sent a 6-digit code to your email.</p>
-    <input name="email_confirmation_code" inputmode="numeric" maxlength="6" placeholder="Confirmation code">
+    <div class="codeboxes">
+      <input name="code0" inputmode="numeric" maxlength="1" aria-label="Digit 1">
+      <input name="code1" inputmode="numeric" maxlength="1" aria-label="Digit 2">
+      <input name="code2" inputmode="numeric" maxlength="1" aria-label="Digit 3">
+      <input name="code3" inputmode="numeric" maxlength="1" aria-label="Digit 4">
+      <input name="code4" inputmode="numeric" maxlength="1" aria-label="Digit 5">
+      <input name="code5" inputmode="numeric" maxlength="1" aria-label="Digit 6">
+    </div>
     <button onclick="go(2)">Next</button>
   </div>
   <div class="step" data-step="2" hidden>
@@ -358,15 +366,15 @@ async def main():
             await page.wait_for_timeout(500)
         check("email minted by the API", bool(email_used) and email_used == STATE["email"], email_used)
         check("address uses a real domain", email_used.endswith("@ovento.store"), email_used)
-        check("create call carried a username", STATE["created_user"].startswith("ig"), STATE["created_user"])
+        check("create call carried an animal username", bool(re.fullmatch(r"[a-z]+\d{3}", STATE["created_user"] or "")), STATE["created_user"])
 
         code_value = ""
         code_box_seen = False
         for _ in range(90):
             code_value = await page.evaluate(
                 """() => {
-                    const el = document.querySelector('input[name="email_confirmation_code"]');
-                    return el ? el.value : '';
+                    return [...document.querySelectorAll('input[name^="code"]')]
+                      .map((el) => el.value || '').join('');
                 }"""
             )
             if await page.locator("#codebox").is_visible():

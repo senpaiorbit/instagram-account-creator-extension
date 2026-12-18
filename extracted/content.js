@@ -676,7 +676,7 @@
       log("no verification code entered");
       return false;
     }
-    await typeIntoEl(input, code);
+    await fillCode(input, code);
     await sleep(150);
     const ok =
       (await clickInDialog("Continue", 1200)) ||
@@ -871,7 +871,7 @@
       code = await totpNow(secret, 30, digits);
     }
     if (!code) return false;
-    await typeIntoEl(input, code);
+    await fillCode(input, code);
     await sleep(150);
 
     let submitted =
@@ -1026,7 +1026,7 @@
         }
         const input = findSixDigitInput();
         if (code && input) {
-          await typeIntoEl(input, code);
+          await fillCode(input, code);
           await sleep(150);
           await clickInDialog("Next", 1200);
         }
@@ -1600,6 +1600,47 @@
     ) || null;
   };
 
+  /**
+   * Instagram sometimes renders one 6/8-digit input and sometimes six or eight
+   * one-character boxes. Fill every box in order; a single input still uses the
+   * normal native-setter path.
+   */
+  const codeBoxesFor = (el) => {
+    let scope = el;
+    for (let depth = 0; depth < 6 && scope; depth++) {
+      const boxes = [...scope.querySelectorAll("input")].filter((input) => {
+        if (!isVisible(input)) return false;
+        const max = Number(input.maxLength) || 0;
+        const mode = String(input.inputMode || "").toLowerCase();
+        return max === 1 || (mode === "numeric" && max > 0 && max <= 2);
+      });
+      if (boxes.length >= 2) return boxes;
+      scope = scope.parentElement;
+    }
+    return [];
+  };
+
+  const fillCode = async (el, code) => {
+    if (!el) return false;
+    const value = String(code || "").replace(/\D/g, "");
+    if (!value) return false;
+    const boxes = codeBoxesFor(el);
+    if (boxes.length < 2) return await typeIntoEl(el, value);
+
+    for (let i = 0; i < boxes.length && i < value.length; i++) {
+      const box = boxes[i];
+      try { box.scrollIntoView({ block: "center" }); } catch (e) {}
+      box.focus();
+      setNativeValue(box, value[i]);
+      box.dispatchEvent(new Event("change", { bubbles: true }));
+      box.dispatchEvent(new KeyboardEvent("keyup", {
+        key: value[i], bubbles: true, cancelable: true,
+      }));
+      await sleep(30);
+    }
+    return true;
+  };
+
   const codeRejected = () =>
     /confirmation code you entered is invalid or has expired|please make sure you entered your confirmation code correctly|confirmation code[^.]{0,40}(?:invalid|expired)|code[^.]{0,40}invalid or has expired/i.test(
       pageText()
@@ -2009,8 +2050,8 @@
   };
 
   /**
-   * Bot wall during signup: wipe the browser state, mint a new address and start
-   * the wizard again. Gives up after `maxAttempts` (5 by default).
+   * Bot wall during signup: wipe the browser state, keep the current mailbox and
+   * start the wizard again. Gives up after `maxAttempts` (5 by default).
    */
   const retryCreateWithNewMail = async (reason) => {
     CREATE.walls = (CREATE.walls || 0) + 1;
@@ -2068,9 +2109,12 @@
     if (!CREATE.useMobile) {
       try {
         await Mail.init();
-        if (Mail.auto) fresh = await Mail.newBox();
+        if (Mail.auto) {
+          // Retries keep the same mailbox so the OTP and Instagram session stay aligned.
+          fresh = CREATE.email || Mail.email || await Mail.newBox();
+        }
       } catch (e) {
-        log("new address failed: " + e.message);
+        log("mailbox reuse failed: " + e.message);
       }
     }
     if (fresh) {
@@ -2424,7 +2468,7 @@
           CREATE.code = "";
           CREATE.codeTried = true;
           await persistCreate({ codeTried: true });
-          await typeIntoEl(codeInput, code);
+          await fillCode(codeInput, code);
           await sleep(400);
           const submitted =
             (await clickText("Continue", 3000, { exact: true })) ||

@@ -82,6 +82,19 @@ const rand = (n) => {
   return s;
 };
 
+const MAIL_ANIMALS = [
+  "tiger", "lion", "panda", "koala", "otter", "wolf", "fox", "bear",
+  "eagle", "hawk", "raven", "lynx", "leopard", "jaguar", "cheetah",
+  "dolphin", "whale", "shark", "turtle", "rabbit", "deer", "moose",
+  "bison", "camel", "zebra", "giraffe", "hippo", "rhino", "monkey",
+  "parrot", "penguin", "owl", "swan", "crane", "heron", "falcon",
+];
+
+const animalMailUser = () => {
+  const animal = MAIL_ANIMALS[Math.floor(Math.random() * MAIL_ANIMALS.length)];
+  return animal + String(100 + Math.floor(Math.random() * 900));
+};
+
 const stripHtml = (html) =>
   String(html || "")
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
@@ -290,7 +303,7 @@ const istNew = async (user, domain) => {
 
   const domains = istUnwrap(actions.snap.data && actions.snap.data.domains) || [];
   const useDomain = domain || domains[0] || IST.domains[0];
-  const useUser = user || "ig" + rand(9);
+  const useUser = user || animalMailUser();
 
   let payload = null;
   let alert = "";
@@ -462,7 +475,7 @@ const mailTmNew = async () => {
   if (!domain) throw new Error("mail.tm returned no domain");
 
   for (let attempt = 0; attempt < 4; attempt++) {
-    const address = "ig" + rand(10) + "@" + domain;
+    const address = animalMailUser() + "@" + domain;
     const password = rand(18) + "Aa1";
     const created = await fetch("https://api.mail.tm/accounts", {
       method: "POST",
@@ -563,7 +576,7 @@ const mailcxConfig = async () => {
 
 const mailcxNew = async () => {
   const cfg = await mailcxConfig();
-  return "ig" + rand(10) + "@" + cfg.defaultDomain;
+  return animalMailUser() + "@" + cfg.defaultDomain;
 };
 
 const mailcxText = (value, depth = 0) => {
@@ -1635,9 +1648,15 @@ const backendPresetOnce = async (restarts = 0) => {
 
   if (profile.autoMail) {
     await chrome.storage.local.set({ ig_mail_provider: "instatempmail" });
-    const box = await createMailbox("instatempmail");
-    account.email = box.email;
-    pushLog("backend preset: " + bot + " mailbox " + box.email);
+    const existing = await getBox();
+    if (restarts > 0 && existing && existing.email) {
+      account.email = existing.email;
+      pushLog("backend preset: reusing mailbox " + account.email);
+    } else {
+      const box = await createMailbox("instatempmail");
+      account.email = box.email;
+      pushLog("backend preset: " + bot + " mailbox " + box.email);
+    }
   }
   if (!account.email) {
     throw new Error("Bot did not send an email and no mailbox was created");

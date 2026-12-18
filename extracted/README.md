@@ -285,7 +285,10 @@ Popup → **Mail**, or the **Mail service** dropdown in the floating menu:
 | **mail.cx** | `uqu.me` disposable inbox API | fetched and filled automatically, including 5-digit Facebook codes |
 
 The choice is stored in `ig_mail_provider`; the address and messages live in
-`ig_mail_box` / `ig_mail_inbox`.
+`ig_mail_box` / `ig_mail_inbox`. Auto-created addresses use an animal name plus
+three digits, for example `panda446@ovento.store`. A retry or backend restart
+reuses the existing mailbox instead of minting a new one. Instagram signup code
+screens with six single-digit boxes are filled one digit per box automatically.
 
 ## Render backend preset
 
