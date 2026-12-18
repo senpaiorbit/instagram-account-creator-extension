@@ -47,12 +47,18 @@
    * ------------------------------------------------------------------ */
 
   let UI = null;
-  const logLines = [];
+  const logStore = window.IGShared && window.IGShared.createLogStore
+    ? window.IGShared.createLogStore(120)
+    : null;
+  const logLines = logStore ? logStore.lines : [];
 
   const log = (m) => {
     const line = new Date().toLocaleTimeString() + "  " + m;
-    logLines.push(line);
-    if (logLines.length > 60) logLines.shift();
+    if (logStore) logStore.push(line);
+    else {
+      logLines.push(line);
+      if (logLines.length > 60) logLines.shift();
+    }
     try {
       chrome.runtime.sendMessage({ action: "log", msg: "[content] " + m }).catch(() => {});
     } catch (e) { /* context invalidated */ }
@@ -3081,6 +3087,21 @@
     #foot.err { color: #ff8a80; }
     #foot.warn { color: #ffd54f; }
 
+    #debuglog {
+      margin: 0 16px 10px;
+      padding: 8px;
+      max-height: 180px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      background: rgba(0,0,0,.35);
+      border: 1px solid rgba(255,255,255,.12);
+      border-radius: 8px;
+      color: #b9b9bd;
+      font: 10px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    #debuglog[hidden] { display: none !important; }
+
     #codebox {
       padding: 10px 16px 12px;
       border-top: 1px solid rgba(255,255,255,.12);
@@ -3296,6 +3317,17 @@
       <button class="item danger" id="btn-close" type="button">
         <span class="ico">✕</span><span class="lbl">Close menu</span>
       </button>
+      <div class="divider"></div>
+      <div class="sec">
+        <div class="seclabel">Debug log <span class="pill off" id="debug-pill">live</span></div>
+        <div class="btnrow">
+          <button class="minibtn" id="debug-toggle" type="button">Show log</button>
+          <button class="minibtn" id="debug-refresh" type="button">Full log</button>
+          <button class="minibtn" id="debug-copy" type="button">Copy</button>
+          <button class="minibtn danger" id="debug-clear" type="button">Clear</button>
+        </div>
+        <pre id="debuglog" hidden></pre>
+      </div>
       <div id="codebox" hidden>
         <div class="codelabel" id="codelabel">Email code</div>
         <div class="coderow">
@@ -3348,7 +3380,9 @@
       foot.className = kind || "";
     };
 
+    const debuglog = byId("debuglog");
     const renderLog = (lines) => {
+      if (debuglog && !debuglog.hidden) debuglog.textContent = logLines.join("\n") || "no log lines yet";
       if (!foot || pinned || (toastTimer && foot.className)) return;
       foot.className = "";
       foot.textContent = lines.length ? lines.join("\n") : "Ready.";
@@ -3831,6 +3865,34 @@
     on("acct-json", async () => {
       const file = await downloadAccountJson("manual");
       toast(file ? "Downloaded " + file : "Nothing to save yet — log in first.", file ? "ok" : "warn");
+    });
+
+    on("debug-toggle", () => {
+      if (!debuglog) return;
+      debuglog.hidden = !debuglog.hidden;
+      byId("debug-toggle").textContent = debuglog.hidden ? "Show log" : "Hide log";
+      if (!debuglog.hidden) debuglog.textContent = logLines.join("\n") || "no log lines yet";
+    });
+
+    on("debug-refresh", async () => {
+      const result = await bg("getLogs");
+      if (result && Array.isArray(result.logs) && debuglog) {
+        debuglog.textContent = result.logs.map((item) => item && item.msg ? item.msg : "").filter(Boolean).join("\n");
+        toast("Full background log loaded.", "ok");
+      }
+    });
+
+    on("debug-copy", async () => {
+      const text = debuglog ? debuglog.textContent : logLines.join("\n");
+      const ok = await copyText(text);
+      toast(ok ? "Debug log copied." : "Could not copy the debug log.", ok ? "ok" : "warn");
+    });
+
+    on("debug-clear", () => {
+      if (logStore) logStore.clear();
+      else logLines.length = 0;
+      if (debuglog) debuglog.textContent = "no log lines yet";
+      toast("Debug log cleared.", "ok");
     });
 
     on("btn-status", async () => {

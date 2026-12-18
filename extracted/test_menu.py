@@ -149,6 +149,21 @@ async def main():
         )
 
         check(
+            "debug log controls are present",
+            await page.locator("#debug-toggle").count() == 1
+            and await page.locator("#debug-copy").count() == 1
+            and await page.locator("#debug-refresh").count() == 1
+            and await page.locator("#debug-clear").count() == 1,
+        )
+        await page.locator("#debug-toggle").click()
+        await page.wait_for_timeout(300)
+        check("debug log panel opens", await visible(page, "#debuglog"))
+        check(
+            "debug log has content",
+            "mod menu injected" in (await page.locator("#debuglog").inner_text()),
+        )
+        await page.locator("#debug-toggle").click()
+        check(
             "backend bot commands are in the menu",
             (await page.locator("#backend-balance").inner_text()).strip() == "💰 Balance"
             and (await page.locator("#backend-cancel").inner_text()).strip() == "❌ Cancel"

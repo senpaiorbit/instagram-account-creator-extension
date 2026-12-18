@@ -12,6 +12,8 @@ from playwright.async_api import async_playwright
 EXT = os.path.dirname(os.path.abspath(__file__))
 LAYOUT = os.environ.get("FB_LAYOUT", "mobile")
 TASK = os.environ.get("FB_TASK", "cookies")
+STEPWISE = os.environ.get("FB_STEPWISE") == "1"
+MOBILE_STEP = os.environ.get("FB_MOBILE_STEP") == "1"
 PROFILE = "/tmp/igext_facebook_profile_" + LAYOUT + "_" + TASK
 BASE = "https://telegram-userbot-bridge-dhcr.onrender.com"
 UID = "61597462061692"
@@ -115,6 +117,30 @@ document.getElementById('submit').onclick = () => {{
 </body></html>"""
         return html.replace("__UID__", UID)
 
+    if STEPWISE:
+        mobile_html = """<div id="mobileStep" style="display:none">
+  <h1>What's your mobile number?</h1>
+  <input aria-label="Mobile number" autocomplete="tel">
+  <div role="button" id="mobileNext">Next</div>
+  <div role="button" id="mobileSwitch">Sign up with email address</div>
+</div>""" if MOBILE_STEP else ""
+        account_html = mobile_html + """<div id="emailStep" style="display:none">
+  <h1>What's your email address?</h1>
+  <input aria-label="Email address" autocomplete="email">
+  <div role="button" id="emailNext">Next</div>
+</div>
+<div id="passwordStep" style="display:none">
+  <h1>Create a password</h1>
+  <input aria-label="Password" type="password" autocomplete="new-password">
+  <div role="button" id="passwordNext">Next</div>
+</div>"""
+    else:
+        account_html = """<div id="accountStep" style="display:none">
+  <input aria-label="Mobile number or email" autocomplete="email">
+  <input aria-label="Password" type="password" autocomplete="new-password">
+  <div role="button" id="submit">Submit</div>
+</div>"""
+
     html = rf"""<!doctype html><html><head><title>Facebook</title></head><body>
 <div id="metaStart">
   <h1>Get started on Facebook with a Meta Account</h1>
@@ -134,11 +160,7 @@ document.getElementById('submit').onclick = () => {{
   <div role="radio" aria-label="Male">Male</div>
   <div role="button" id="genderNext">Next</div>
 </div>
-<div id="accountStep" style="display:none">
-  <input aria-label="Mobile number or email" autocomplete="email">
-  <input aria-label="Password" type="password" autocomplete="new-password">
-  <div role="button" id="submit">Submit</div>
-</div>
+{account_html}
 <div id="codeStep" style="display:none">
   <input name="email_confirmation_code" inputmode="numeric" maxlength="6">
   <button type="button" id="continue">Continue</button>
@@ -170,22 +192,59 @@ document.getElementById('birthdayNext').onclick = () => {{
 }};
 document.getElementById('genderNext').onclick = () => {{
   document.getElementById('genderStep').style.display = 'none';
-  document.getElementById('accountStep').style.display = 'block';
+  const nextStep = document.getElementById('mobileStep') || document.getElementById('emailStep') || document.getElementById('accountStep');
+  if (nextStep) nextStep.style.display = 'block';
 }};
 document.querySelectorAll('[role=radio]').forEach((radio) => {{
   radio.onclick = () => {{ window.__gender = radio.getAttribute('aria-label'); }};
 }});
-document.getElementById('submit').onclick = () => {{
+const validateAccount = () => {{
   const values = Array.from(document.querySelectorAll('input')).map((input) => input.value).join(' ');
   if (!values.includes('Sophie') || !values.includes('Pereira') ||
       !values.includes('sophie.pereira@outlook.com') || !values.includes('rakib@18') ||
       !values.includes('12/05/1994') || window.__gender !== 'Male') {{
     window.__submitError = {{ values, gender: window.__gender }};
-    return;
+    return false;
   }}
-  document.getElementById('accountStep').style.display = 'none';
-  document.getElementById('codeStep').style.display = 'block';
+  return true;
 }};
+if (document.getElementById('submit')) {{
+  document.getElementById('submit').onclick = () => {{
+    if (!validateAccount()) return;
+    document.getElementById('accountStep').style.display = 'none';
+    document.getElementById('codeStep').style.display = 'block';
+  }};
+}}
+if (document.getElementById('mobileSwitch')) {{
+  document.getElementById('mobileSwitch').onclick = () => {{
+    window.__switchedToEmail = true;
+    document.getElementById('mobileStep').style.display = 'none';
+    document.getElementById('emailStep').style.display = 'block';
+  }};
+}}
+if (document.getElementById('emailNext')) {{
+  document.getElementById('emailNext').onclick = () => {{
+    const email = document.querySelector('input[aria-label="Email address"]');
+    if (!email || !email.value.includes('@')) return;
+    if (!window.__emailNextTried) {{
+      window.__emailNextTried = true;
+      return;
+    }}
+    document.getElementById('emailStep').style.display = 'none';
+    document.getElementById('passwordStep').style.display = 'block';
+  }};
+  document.getElementById('passwordNext').onclick = () => {{
+    const password = document.querySelector('input[aria-label="Password"]');
+    if (!password || !password.value) return;
+    if (!window.__passwordNextTried) {{
+      window.__passwordNextTried = true;
+      return;
+    }}
+    if (!validateAccount()) return;
+    document.getElementById('passwordStep').style.display = 'none';
+    document.getElementById('codeStep').style.display = 'block';
+  }};
+}}
 {code_js}
 </script>
 </body></html>"""
@@ -430,7 +489,7 @@ async def main():
             if "/security/2fac" in url or "accountscenter.facebook.com" in url:
                 await route.fulfill(status=200, content_type="text/html", body=twofa_html)
                 return
-            if LAYOUT == "mobile" and "www.facebook.com/reg" in url:
+            if LAYOUT == "mobile" and not STEPWISE and "www.facebook.com/reg" in url:
                 await route.fulfill(
                     status=302,
                     headers={"Location": "https://m.facebook.com/ig/login_via/app/?lva_source=register"},
@@ -502,6 +561,11 @@ async def main():
         check("form fields validated", not submit_error, json.dumps(submit_error))
         if LAYOUT == "mobile":
             check("Get Started clicked", await fbpage.evaluate("window.__getStartedClicked === true"))
+        if STEPWISE:
+            check("email Next fallback retried", await fbpage.evaluate("window.__emailNextTried === true"))
+            check("password Next fallback retried", await fbpage.evaluate("window.__passwordNextTried === true"))
+        if MOBILE_STEP:
+            check("mobile number step switched to email", await fbpage.evaluate("window.__switchedToEmail === true"))
 
         session_call = next((call for call in bridge.calls if call["url"].split("?")[0].endswith("/api/v1/sessions")), None)
         session_body = json.loads(session_call["body"]) if session_call and session_call["body"] else {}
@@ -528,6 +592,15 @@ async def main():
             any(step.get("label") == "Ok, done" for step in steps) for steps in bridge.flow_steps
         ))
         check("no page errors", not errors, "; ".join(errors[:3]))
+
+        await fbpage.locator("#fab").click()
+        await fbpage.wait_for_timeout(300)
+        check("floating Facebook log controls present", await fbpage.locator("#fb-log-toggle").count() == 1 and await fbpage.locator("#fb-log-refresh").count() == 1)
+        await fbpage.locator("#fb-log-toggle").click()
+        log_text = await fbpage.locator("#fb-log").inner_text()
+        check("floating Facebook log has step entries", "Facebook step" in log_text)
+        if STEPWISE:
+            check("fallback retry is logged", "did not advance after Next" in log_text)
 
         await cookie_task
         await ctx.close()

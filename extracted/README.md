@@ -293,11 +293,12 @@ bridge directly from the service worker.
 | File | Purpose |
 |------|---------|
 | `manifest.json` | MV3 manifest; runs on instagram.com and accountscenter.instagram.com |
+| `shared.js` | Shared DOM, timing, input, click and log utilities for both site flows |
 | `content.js` | Shadow-DOM menu, signup wizard, 2FA setup, 5s page checker |
 | `mail.js` | Content script for the `instatempmail.com` inbox tab fallback |
 | `background.js` | Service worker: cookies, downloads, logs, temp-mail providers |
 | `popup.html` / `popup.js` | Tabbed UI: Create, 2FA, Mail, Log |
-| `test_menu.py` | Floating menu, drag, popup and mobile test (24 checks) |
+| `test_menu.py` | Floating menu, debug log, drag, popup and mobile test (27 checks) |
 | `test_create_account.py` | End-to-end signup wizard + resend cooldown (8 checks) |
 | `test_create_onboarding.py` | Signup → reloaded onboarding → Accounts Center 2FA (11 checks) |
 | `test_post_signup_2fa.py` | Post-signup 2FA wizard and JSON export (13 checks) |
@@ -313,6 +314,7 @@ bridge directly from the service worker.
 | `test_code_rejected.py` | Rejected signup code restarts from the first page (5 checks) |
 | `test_page_error_restart.py` | Unknown page error visible for 10s restarts the flow (5 checks) |
 | `test_profile_human_wall.py` | 5-second checker restarts on the profile human wall (4 checks) |
+| `test_facebook_flow.py` | Facebook mobile/desktop signup, step fallback and floating log (19–25 checks) |
 
 
 ## Testing

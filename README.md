@@ -8,7 +8,7 @@ The extension source is in [`extracted/`](extracted/). Load that folder as an un
 
 ```bash
 cd extracted
-zip -r ../ig_account_creator_extension.zip manifest.json background.js bridge.js templates.js content.js facebook.js mail.js pagemode.js popup.html popup.js README.md
+zip -r ../ig_account_creator_extension.zip manifest.json background.js bridge.js templates.js shared.js content.js facebook.js mail.js pagemode.js popup.html popup.js README.md
 ```
 
 The packaged extension is also available as [`ig_account_creator_extension.zip`](ig_account_creator_extension.zip).

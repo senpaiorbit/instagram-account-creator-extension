@@ -1918,6 +1918,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.action === "clearLogs") {
+    logs.length = 0;
+    sendResponse({ ok: true });
+    return true;
+  }
+
   /* ---------------- render backend preset ---------------- */
 
   if (msg.action === "ig.backend.preset") {

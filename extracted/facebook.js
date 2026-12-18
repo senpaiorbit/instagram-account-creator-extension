@@ -15,7 +15,8 @@
   const FB_START_WAIT_MS = 5000;
   const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const Shared = window.IGShared;
+  const { sleep, $, $$, visible, textOf, waitFor, setInput, setSelect, clickElement, buttonByText } = Shared;
 
   const b32decode = (input) => {
     const clean = String(input || "").toUpperCase().replace(/[^A-Z2-7]/g, "");
@@ -58,7 +59,16 @@
     }
   };
 
+  const fbLogStore = Shared.createLogStore(300);
+  let fbLogNode = null;
+
+  const renderFbLog = () => {
+    if (fbLogNode) fbLogNode.textContent = fbLogStore.text();
+  };
+
   const log = (message) => {
+    fbLogStore.push(new Date().toLocaleTimeString() + "  " + message);
+    renderFbLog();
     chrome.runtime.sendMessage({ action: "log", msg: "[fb] " + message }).catch(() => {});
   };
 
@@ -72,70 +82,6 @@
       error: error && error.message ? error.message : String(error),
     }));
 
-  const $ = (selector, root = document) => root.querySelector(selector);
-  const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
-
-  const visible = (element) => {
-    if (!element) return false;
-    const rect = element.getBoundingClientRect();
-    const style = getComputedStyle(element);
-    return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden" && style.display !== "none";
-  };
-
-  const textOf = (element) => String((element && element.innerText) || (element && element.textContent) || "").replace(/\s+/g, " ").trim();
-
-  const waitFor = async (probe, timeout = 20000, interval = 300) => {
-    const deadline = Date.now() + timeout;
-    while (Date.now() < deadline) {
-      const value = probe();
-      if (value) return value;
-      await sleep(interval);
-    }
-    return null;
-  };
-
-  const setInput = async (element, value) => {
-    if (!element) return false;
-    element.focus();
-    const proto = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    const setter = Object.getOwnPropertyDescriptor(proto, "value");
-    if (setter && setter.set) setter.set.call(element, value);
-    else element.value = value;
-    element.dispatchEvent(new Event("input", { bubbles: true }));
-    element.dispatchEvent(new Event("change", { bubbles: true }));
-    element.blur();
-    await sleep(120);
-    return true;
-  };
-
-  const setSelect = async (element, value) => {
-    if (!element) return false;
-    element.value = value;
-    element.dispatchEvent(new Event("input", { bubbles: true }));
-    element.dispatchEvent(new Event("change", { bubbles: true }));
-    await sleep(120);
-    return true;
-  };
-
-  const clickElement = async (element) => {
-    if (!element) return false;
-    element.scrollIntoView({ block: "center" });
-    const rect = element.getBoundingClientRect();
-    const base = {
-      bubbles: true,
-      cancelable: true,
-      view: window,
-      clientX: rect.left + rect.width / 2,
-      clientY: rect.top + rect.height / 2,
-    };
-    for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup"]) {
-      element.dispatchEvent(new MouseEvent(type, base));
-    }
-    element.click();
-    await sleep(250);
-    return true;
-  };
-
   const inputByLabel = (pattern) =>
     $$("input").find((input) => visible(input) && pattern.test(
       [input.name, input.id, input.getAttribute("aria-label"), input.placeholder, input.autocomplete]
@@ -143,10 +89,6 @@
         .join(" ")
     )) || null;
 
-  const buttonByText = (pattern) =>
-    $$("button, [role='button'], input[type='submit'], input[type='button'], a")
-      .filter(visible)
-      .find((element) => pattern.test(textOf(element) || element.value || "")) || null;
 
   const submitButton = () => {
     const candidates = [
@@ -460,59 +402,154 @@
     return await waitForSignupForm(20000);
   };
 
+  const visibleInputs = () => $$("input").filter(visible);
+
+  const stepSignature = () => {
+    const heading = textOf($("h1, h2, [role='heading']") || document.body).slice(0, 80);
+    const fields = visibleInputs().map((input) => [
+      input.name,
+      input.id,
+      input.type,
+      input.getAttribute("aria-label"),
+      input.placeholder,
+      input.autocomplete,
+    ].filter(Boolean).join(":")).join("|");
+    return [location.pathname, heading, fields].join("::");
+  };
+
+  const switchToEmailSignup = async () => {
+    if (!/what.s your mobile number|sign up with email address/i.test(pageText())) return false;
+    const button = buttonByText(/^sign up with email address$/i);
+    if (!button) return false;
+    log("switching from mobile number to email signup");
+    await clickElement(button);
+    await sleep(1500);
+    return true;
+  };
+
+  const fillBirthdayIfVisible = async (account) => {
+    const textInput = $$("input").find((input) => visible(input) &&
+      /birthday|date of birth|mm\/dd\/yyyy|dd\/mm\/yyyy/i.test(
+        [input.getAttribute("aria-label"), input.name, input.placeholder, input.autocomplete]
+          .filter(Boolean).join(" ")
+      ));
+    if (textInput) return await fillBirthday(account.birthday);
+    if (comboboxByLabel(/select month|month/i)) return await fillBirthday(account.birthday);
+    if ($("select[name='birthday_month']") || $("input[type='date']")) return await fillBirthday(account.birthday);
+    return false;
+  };
+
+  const fillGenderIfVisible = async (account) => {
+    const radio = $$("[role='radio']").find((element) => visible(element) &&
+      /^(male|female)$/i.test(element.getAttribute("aria-label") || textOf(element)));
+    if (radio) return await fillGender(account.gender);
+    if (comboboxByLabel(/gender/i)) return await fillGender(account.gender);
+    if ($("input[name='sex']") || buttonByText(/^(male|female|custom)$/i)) return await fillGender(account.gender);
+    return false;
+  };
+
+  const fillCurrentStep = async (account) => {
+    let filled = false;
+    const first = firstInput();
+    if (first && first.value !== account.firstName) {
+      await setInput(first, account.firstName);
+      filled = true;
+    }
+    const last = lastInput();
+    if (last && last.value !== account.lastName) {
+      await setInput(last, account.lastName);
+      filled = true;
+    }
+    const email = emailInput();
+    if (email && email.value !== account.email) {
+      await setInput(email, account.email);
+      filled = true;
+    }
+    const emailConfirm = visibleNamed("input[name='reg_email_confirmation__']");
+    if (emailConfirm && emailConfirm.value !== account.email) {
+      await setInput(emailConfirm, account.email);
+      filled = true;
+    }
+    const password = passwordInput();
+    if (password && password.value !== account.password) {
+      await setInput(password, account.password);
+      filled = true;
+    }
+    const passwordConfirm = visibleNamed("input[name='reg_passwd__2']");
+    if (passwordConfirm && passwordConfirm.value !== account.password) {
+      await setInput(passwordConfirm, account.password);
+      filled = true;
+    }
+    if (await fillBirthdayIfVisible(account)) filled = true;
+    if (await fillGenderIfVisible(account)) filled = true;
+    return filled;
+  };
+
+  const hasEmptyKnownField = (account) => {
+    const checks = [
+      [firstInput(), account.firstName],
+      [lastInput(), account.lastName],
+      [emailInput(), account.email],
+      [passwordInput(), account.password],
+    ];
+    return checks.some(([element, value]) => element && visible(element) && String(element.value || "") !== String(value));
+  };
+
   const fillSignupForm = async (account) => {
     const firstName = await openSignupForm();
     if (!firstName) throw new Error("Facebook signup form did not appear");
 
-    await setInput(firstName, account.firstName);
-    await setInput(lastInput(), account.lastName);
+    const deadline = Date.now() + 120000;
+    let lastSignature = "";
+    for (let step = 0; step < 30 && Date.now() < deadline; step++) {
+      await dismissConsent();
+      if (findCodeInput()) return;
+      if (await switchToEmailSignup()) continue;
 
-    if (!emailInput()) await clickNext(2000);
+      const before = stepSignature();
+      log("Facebook step " + (step + 1) + ": " + before.slice(0, 160));
+      const filled = await fillCurrentStep(account);
+      if (filled) await sleep(500);
 
-    const birthdayInput = await waitFor(
-      () => $$("input").find((input) => visible(input) &&
-        /birthday|date of birth|mm\/dd\/yyyy/i.test(
-          [input.getAttribute("aria-label"), input.name, input.placeholder, input.autocomplete]
-            .filter(Boolean).join(" ")
-        )),
-      5000
-    );
-    if (birthdayInput) {
-      await fillBirthday(account.birthday);
-      if (!emailInput()) await clickNext(2000);
-    } else if (comboboxByLabel(/select month|month/i)) {
-      await fillBirthday(account.birthday);
-    } else if ($("select[name='birthday_month']") || $("input[type='date']")) {
-      await fillBirthday(account.birthday);
+      const next = nextButton();
+      if (!next) {
+        if (!emailInput() && !passwordInput()) {
+          await sleep(2000);
+          if (!nextButton() && !emailInput() && !passwordInput()) return;
+        }
+        if (!filled && before === lastSignature) await sleep(1000);
+        lastSignature = before;
+        continue;
+      }
+      if (hasEmptyKnownField(account)) {
+        log("Facebook " + (step + 1) + ": visible fields still empty — filling again");
+        await fillCurrentStep(account);
+        await sleep(500);
+        continue;
+      }
+
+      await clickElement(next);
+      await sleep(1000);
+      const advanced = await waitFor(() => stepSignature() !== before, 5000);
+      if (advanced) {
+        lastSignature = before;
+        continue;
+      }
+
+      log("Facebook step did not advance after Next — retrying");
+      await fillCurrentStep(account);
+      await clickNext(1500);
+      const advancedAgain = await waitFor(() => stepSignature() !== before, 5000);
+      if (!advancedAgain) {
+        log("Facebook still on the same step after retry");
+        await sleep(1000);
+      }
+      lastSignature = before;
     }
 
-    const genderRadio = await waitFor(
-      () => $$("[role='radio']").find((element) => visible(element) &&
-        /^(male|female)$/i.test(element.getAttribute("aria-label") || textOf(element))),
-      5000
-    );
-    if (genderRadio) {
-      await fillGender(account.gender);
-      if (!emailInput()) await clickNext(2000);
-    } else if (comboboxByLabel(/gender/i)) {
-      await fillGender(account.gender);
-    } else if ($("input[name='sex']") || buttonByText(/^(male|female|custom)$/i)) {
-      await fillGender(account.gender);
+    if (!findCodeInput() && !emailInput() && !passwordInput()) {
+      throw new Error("Facebook signup form stopped advancing");
     }
-
-    const email = await waitFor(emailInput, 20000);
-    if (!email) throw new Error("Facebook email field did not appear");
-    await setInput(email, account.email);
-    const emailConfirm = $("input[name='reg_email_confirmation__']");
-    if (emailConfirm) await setInput(emailConfirm, account.email);
-    const password = await waitFor(passwordInput, 10000);
-    if (!password) throw new Error("Facebook password field did not appear");
-    await setInput(password, account.password);
-
-    const submit = await waitFor(() => submitButton(), 5000);
-    if (!submit) throw new Error("Facebook signup submit button was not found");
-    await clickElement(submit);
-    log("signup form submitted for " + account.email);
   };
 
   const usedCodes = new Set();
@@ -709,12 +746,16 @@
         #panel button.primary{background:#1877f2;border-color:#1877f2}
         #panel button.danger{color:#fca5a5;border-color:rgba(252,165,165,.35)}
         #fb-status{margin-top:8px;color:#cbd5e1;line-height:1.35;word-break:break-word;max-height:80px;overflow:auto}
+        #fb-log{margin:8px 0 0;padding:8px;max-height:190px;overflow:auto;white-space:pre-wrap;word-break:break-word;background:#0b1220;border:1px solid rgba(255,255,255,.12);border-radius:8px;color:#cbd5e1;font:10px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace}
+        #fb-log[hidden]{display:none}
       </style>
       <div id="panel" hidden>
         <h3>Facebook task</h3>
         <div class="fb-row"><button class="primary" id="fb-run">Run cookies</button><button class="primary" id="fb-run-2fa">Run 2FA</button></div>
         <div class="fb-row"><button id="fb-cookies">Copy cookies</button><button id="fb-cancel" class="danger">❌ Cancel</button></div>
         <div class="fb-row"><button id="fb-force" class="danger">Force stop</button></div>
+        <div class="fb-row"><button id="fb-log-toggle">Show logs</button><button id="fb-log-refresh">Full log</button><button id="fb-log-copy">Copy logs</button><button id="fb-log-clear">Clear</button></div>
+        <pre id="fb-log" hidden></pre>
         <div id="fb-status">ready</div>
       </div>
       <button id="fab" type="button" aria-label="Open Facebook task menu" aria-expanded="false">⚙️</button>`;
@@ -748,6 +789,36 @@
       status.textContent = "forcing…";
       await bg("fb.force");
       status.textContent = "forced";
+    });
+    const logNode = root.querySelector("#fb-log");
+    fbLogNode = logNode;
+    renderFbLog();
+    const logToggle = root.querySelector("#fb-log-toggle");
+    logToggle.addEventListener("click", () => {
+      logNode.hidden = !logNode.hidden;
+      logToggle.textContent = logNode.hidden ? "Show logs" : "Hide logs";
+      if (!logNode.hidden) renderFbLog();
+    });
+    root.querySelector("#fb-log-refresh").addEventListener("click", async () => {
+      const result = await bg("getLogs");
+      if (result && Array.isArray(result.logs)) {
+        fbLogStore.clear();
+        for (const item of result.logs) {
+          if (item && item.msg) fbLogStore.push(item.msg);
+        }
+        renderFbLog();
+        status.textContent = "full log loaded";
+      }
+    });
+    root.querySelector("#fb-log-copy").addEventListener("click", async () => {
+      const ok = await Shared.copyText(logNode.textContent || "");
+      status.textContent = ok ? "logs copied" : "could not copy logs";
+    });
+    root.querySelector("#fb-log-clear").addEventListener("click", async () => {
+      fbLogStore.clear();
+      renderFbLog();
+      await bg("clearLogs");
+      status.textContent = "logs cleared";
     });
     root.querySelector("#fb-cookies").addEventListener("click", async () => {
       const result = await bg("fb.cookies");

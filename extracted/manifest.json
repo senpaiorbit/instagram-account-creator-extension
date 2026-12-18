@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Instagram Account Creator",
-  "version": "1.44.1",
+  "version": "1.45.0",
   "description": "Create Instagram and Facebook accounts: automatic email codes, page-mode detection, desktop mode, 2FA, and cookie copy.",
   "permissions": [
     "storage",
@@ -41,6 +41,7 @@
         "https://accountscenter.instagram.com/*"
       ],
       "js": [
+        "shared.js",
         "pagemode.js",
         "content.js"
       ],
@@ -56,6 +57,7 @@
         "https://accountscenter.facebook.com/*"
       ],
       "js": [
+        "shared.js",
         "facebook.js"
       ],
       "run_at": "document_idle",
