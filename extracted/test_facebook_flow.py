@@ -18,6 +18,7 @@ DATE_INPUT = os.environ.get("FB_DATE_INPUT") == "1"
 ERROR_ONCE = os.environ.get("FB_ERROR_ONCE") == "1"
 TERMS_AFTER_CODE = os.environ.get("FB_TERMS_AFTER_CODE") == "1"
 COOKIE_DOMAIN = os.environ.get("FB_COOKIE_DOMAIN", ".facebook.com")
+RETRY_ONCE = os.environ.get("FB_RETRY_ONCE") == "1"
 PROFILE = "/tmp/igext_facebook_profile_" + LAYOUT + "_" + TASK
 BASE = "https://telegram-userbot-bridge-dhcr.onrender.com"
 UID = "61597462061692"
@@ -533,12 +534,21 @@ async def main():
 
         signup_html = build_signup_html(LAYOUT)
         twofa_html = build_twofa_html()
+        stuck_html = """<!doctype html><html><head><title>Facebook</title></head><body>
+<h1>Facebook</h1><p id="stuck">Please wait...</p>
+</body></html>"""
+        facebook_requests = {"reg": 0}
 
         async def facebook(route):
             url = route.request.url
             if "/security/2fac" in url or "accountscenter.facebook.com" in url:
                 await route.fulfill(status=200, content_type="text/html", body=twofa_html)
                 return
+            if RETRY_ONCE and "/reg" in url:
+                facebook_requests["reg"] += 1
+                if facebook_requests["reg"] == 1:
+                    await route.fulfill(status=200, content_type="text/html", body=stuck_html)
+                    return
             if LAYOUT == "mobile" and not STEPWISE and "www.facebook.com/reg" in url:
                 await route.fulfill(
                     status=302,
@@ -606,6 +616,9 @@ async def main():
 
         badge_text = (await popup.locator("#fbBadge").inner_text()).strip()
         check("task completes", badge_text == "done")
+        if RETRY_ONCE:
+            check("stuck signup retried from scratch", facebook_requests["reg"] >= 2,
+                  "reg requests=%s" % facebook_requests["reg"])
         result = await popup.locator("#fbResult").inner_text()
         check("account is shown", "Sophie Pereira" in result and "sophie.pereira@outlook.com" in result)
         check("uid is shown", UID in result)
