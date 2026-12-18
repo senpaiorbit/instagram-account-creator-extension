@@ -16,6 +16,7 @@ STEPWISE = os.environ.get("FB_STEPWISE") == "1"
 MOBILE_STEP = os.environ.get("FB_MOBILE_STEP") == "1"
 DATE_INPUT = os.environ.get("FB_DATE_INPUT") == "1"
 ERROR_ONCE = os.environ.get("FB_ERROR_ONCE") == "1"
+TERMS_AFTER_CODE = os.environ.get("FB_TERMS_AFTER_CODE") == "1"
 PROFILE = "/tmp/igext_facebook_profile_" + LAYOUT + "_" + TASK
 BASE = "https://telegram-userbot-bridge-dhcr.onrender.com"
 UID = "61597462061692"
@@ -50,6 +51,23 @@ document.querySelectorAll('input').forEach((input) => {
 """
     code_js = """
 document.getElementById('continue').onclick = () => {
+  document.getElementById('codeStep').style.display = 'none';
+  document.getElementById('termsStep').style.display = 'block';
+};
+document.getElementById('agree').onclick = () => {
+  window.__agreeClicked = true;
+  document.getElementById('termsStep').style.display = 'none';
+  document.getElementById('saveStep').style.display = 'block';
+};
+document.getElementById('notNow').onclick = () => {
+  window.__notNowClicked = true;
+  document.cookie = 'c_user=__UID__; path=/';
+  document.cookie = 'datr=testdatr; path=/';
+  document.cookie = 'fr=testfr; path=/';
+  document.body.innerHTML = '<h1>Welcome to Facebook</h1>';
+};
+""" if TERMS_AFTER_CODE else """
+document.getElementById('continue').onclick = () => {
   document.cookie = 'c_user=__UID__; path=/';
   document.cookie = 'datr=testdatr; path=/';
   document.cookie = 'fr=testfr; path=/';
@@ -82,6 +100,15 @@ document.getElementById('continue').onclick = () => {
 <div id="codeStep" style="display:none">
   <input name="email_confirmation_code" inputmode="numeric" maxlength="6">
   <button type="button" id="continue">Continue</button>
+</div>
+<div id="termsStep" style="display:none">
+  <h1>Agree to Facebook's terms and policies</h1>
+  <div role="button" id="agree">I agree</div>
+</div>
+<div id="saveStep" style="display:none">
+  <h1>Save your login info?</h1>
+  <div role="button" id="save">Save</div>
+  <div role="button" id="notNow">Not now</div>
 </div>
 <script>
 {values_js}
@@ -169,6 +196,15 @@ document.getElementById('submit').onclick = () => {{
 <div id="codeStep" style="display:none">
   <input name="email_confirmation_code" inputmode="numeric" maxlength="6">
   <button type="button" id="continue">Continue</button>
+</div>
+<div id="termsStep" style="display:none">
+  <h1>Agree to Facebook's terms and policies</h1>
+  <div role="button" id="agree">I agree</div>
+</div>
+<div id="saveStep" style="display:none">
+  <h1>Save your login info?</h1>
+  <div role="button" id="save">Save</div>
+  <div role="button" id="notNow">Not now</div>
 </div>
 <script>
 {values_js}
@@ -547,6 +583,8 @@ async def main():
         await fbpage.wait_for_timeout(500)
 
         async def seed_cookies():
+            if TERMS_AFTER_CODE:
+                return
             for _ in range(240):
                 if await fbpage.locator("#codeStep").is_visible():
                     await ctx.add_cookies([
@@ -581,6 +619,9 @@ async def main():
             check("mobile number step switched to email", await fbpage.evaluate("window.__switchedToEmail === true"))
         if ERROR_ONCE:
             check("validation error retried", await fbpage.evaluate("window.__birthdayErrorShown === true"))
+        if TERMS_AFTER_CODE:
+            check("terms accepted", await fbpage.evaluate("window.__agreeClicked === true"))
+            check("save login dismissed", await fbpage.evaluate("window.__notNowClicked === true"))
 
         session_call = next((call for call in bridge.calls if call["url"].split("?")[0].endswith("/api/v1/sessions")), None)
         session_body = json.loads(session_call["body"]) if session_call and session_call["body"] else {}

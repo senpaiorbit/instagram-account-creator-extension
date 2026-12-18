@@ -12,7 +12,7 @@
   const CODE_WAIT_MS = 40000;
   const CODE_ROUNDS = 3;
   const FLOW_TIMEOUT_MS = 180000;
-  const FB_START_WAIT_MS = 5000;
+  const FB_START_WAIT_MS = 1500;
   const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
   const Shared = window.IGShared;
@@ -424,7 +424,7 @@
     if (!button) return false;
     log("switching from mobile number to email signup");
     await clickElement(button);
-    await sleep(1500);
+    await sleep(700);
     return true;
   };
 
@@ -511,6 +511,30 @@
   const startButton = () =>
     buttonByText(/^get started\b/i) || buttonByText(/create new account/i);
 
+  const agreeButton = () =>
+    buttonByText(/^(i agree|agree|accept|allow all|ok)$/i);
+
+  const dismissButton = () =>
+    buttonByText(/^(not now|not right now|later|skip|no thanks)$/i);
+
+  const handlePagePrompts = async () => {
+    const agree = agreeButton();
+    if (agree) {
+      log("Facebook terms page — clicking " + textOf(agree));
+      await clickElement(agree);
+      await sleep(600);
+      return true;
+    }
+    const dismiss = dismissButton();
+    if (dismiss) {
+      log("Facebook save-login page — clicking " + textOf(dismiss));
+      await clickElement(dismiss);
+      await sleep(500);
+      return true;
+    }
+    return false;
+  };
+
   const pageFacts = () => ({
     code: Boolean(findCodeInput()),
     error: errorText(),
@@ -523,6 +547,8 @@
     password: Boolean(passwordInput()),
     next: Boolean(nextButton()),
     start: Boolean(startButton()),
+    agree: Boolean(agreeButton()),
+    dismiss: Boolean(dismissButton()),
   });
 
   const pageHasFields = (state) =>
@@ -541,6 +567,8 @@
     if (state.password) parts.push("password");
     if (state.next) parts.push("next");
     if (state.start) parts.push("start");
+    if (state.agree) parts.push("terms");
+    if (state.dismiss) parts.push("save login");
     return parts.join(" + ") || "unknown";
   };
 
@@ -587,34 +615,38 @@
     if (state.mobile) {
       if (await switchToEmailSignup()) return "retry";
     }
+    if (state.agree || state.dismiss) {
+      await handlePagePrompts();
+      return "retry";
+    }
     if (state.start) {
       const button = startButton();
       log("Facebook page: clicking " + textOf(button));
       await clickElement(button);
-      await sleep(1500);
+      await waitFor(() => pageLabel(pageFacts()) !== pageLabel(state), 2500, 150);
       return "retry";
     }
 
-    const filled = await fillCurrentStep(account);
-    if (filled) await sleep(500);
+    await fillCurrentStep(account);
+    const before = pageLabel(pageFacts());
 
     const next = nextButton();
     if (next) {
       if (hasEmptyKnownField(account)) {
         log("Facebook page: visible fields still empty — filling again");
         await fillCurrentStep(account);
-        await sleep(500);
       }
-      log("Facebook page: clicking Next on " + pageLabel(pageFacts()));
+      log("Facebook page: clicking Next on " + before);
       await clickElement(next);
-      await sleep(1200);
+      await waitFor(() => pageLabel(pageFacts()) !== before, 2500, 150);
       return "retry";
     }
 
     if (!pageHasFields(state)) {
-      await sleep(PAGE_CHECK_MS);
+      await sleep(1500);
       const again = pageFacts();
-      if (!again.error && !again.code && !again.start && !pageHasFields(again)) return "done";
+      if (!again.error && !again.code && !again.start && !again.agree && !again.dismiss &&
+          !pageHasFields(again)) return "done";
     }
     return "wait";
   };
@@ -634,7 +666,7 @@
         log("Facebook page unchanged — retrying " + current);
         await sleep(PAGE_CHECK_MS);
       } else {
-        await sleep(1000);
+        await sleep(150);
       }
       lastPage = current;
     }
@@ -718,13 +750,18 @@
       const cookies = await readCookies();
       if (cookies.uid) return cookies;
 
+      if (await handlePagePrompts()) {
+        await sleep(800);
+        continue;
+      }
+
       const codeInput = findCodeInput();
       if (codeInput && codeTries < CODE_ROUNDS) {
         codeTries += 1;
         const code = await waitForEmailCode(since);
         if (!code) throw new Error("Facebook email code did not arrive");
         await submitCode(code);
-        await sleep(2500);
+        await sleep(1000);
         continue;
       }
 
@@ -741,7 +778,7 @@
       if (next && !codeInput && /continue|next|confirm|ok/i.test(textOf(next))) {
         await clickElement(next);
       }
-      await sleep(1500);
+      await sleep(800);
     }
     throw new Error("Facebook account was not created before the timeout");
   };
