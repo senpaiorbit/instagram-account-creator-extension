@@ -2038,7 +2038,7 @@ const fbPreset = async (opts = {}) => {
       }
       await backendStopAllSessions(cfg);
       await backendStopOtherFlow("FB");
-          await fbClearState();
+      await fbClearState();
       await sleep(1000 * attempt);
     }
   }
