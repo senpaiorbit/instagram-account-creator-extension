@@ -241,22 +241,29 @@ It also ignores birthday/date fields when looking for the email confirmation
 code, so a mobile DOB page cannot be mistaken for the code page. If the birthday
 page does not advance, the page checker retries the whole signup from `/reg`.
 
-## Facebook number mode
+## Facebook contact mode
 
-Facebook now uses **@EARNOTPPANELBOT** and a mobile number instead of an email
-address. The bot's **GET NUMBER** menu supplies the country and number. Choose
-the country in the Facebook panel; the default is **United Kingdom +44**.
+Facebook account details (first name, last name and password) always come from
+**@EasyIncomeX0Bot**, like the earlier Facebook flow. The Facebook panel has a
+**Signup contact** dropdown:
 
-Before the first signup step the extension fetches a free HTTP proxy for the
-same country from the proxyscrape list and applies it to Chrome. It clears the
-proxy as soon as Facebook asks for the SMS code, so the rest of the flow runs
-without a proxy. If no working free proxy is available, the flow continues
-without one instead of stopping.
+- **Mobile number (default)** — choose the **Number bot** and **Number country**.
+  The bot's **GET NUMBER** menu supplies the country and number. Default country
+  is **United Kingdom +44**.
+- **Email / mail service** — choose the mail service from the restored
+  **Mail service** dropdown. The extension creates a mailbox and reads the code
+  from it.
 
-The SMS code is read from the number bot automatically. The Facebook email
-mailbox flow is no longer used. The number bot has no Send UID/Ok, done task
-buttons, so after the account is created the extension saves the UID and cookie
-and stops the session.
+In number mode, before the first signup step the extension fetches a free HTTP
+proxy for the selected country from the proxyscrape list and applies it to
+Chrome. It clears the proxy as soon as Facebook asks for the SMS code. If no
+working free proxy is available, the flow continues without one instead of
+stopping.
+
+The SMS code is read from the number bot automatically. After the account is
+created, the extension switches back to **@EasyIncomeX0Bot** to send the UID,
+cookie and finish the task. If that old task session has expired, the created
+account is still saved.
 
 Popup → **Mail**, or the **Mail service** dropdown in the floating menu:
 

@@ -373,8 +373,8 @@
     }
     for (const key of ["fb.nav.cookies", "fb.nav.twofa"]) {
       const flow = merged[key];
-      if (Array.isArray(flow) && !flow.some((step) => /get number/i.test(String(step && (step.label || step.text) || "")))) {
-        merged[key] = defaults[key] || [{ action: "click", label: "GET NUMBER", wait_seconds: 12, optional: true }];
+      if (Array.isArray(flow) && !flow.some((step) => /tasks/i.test(String(step && (step.label || step.text) || "")))) {
+        merged[key] = defaults[key];
       }
     }
     await storageSet({ [TEMPLATE_KEY]: merged });

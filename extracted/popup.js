@@ -627,7 +627,18 @@ $("backendLoop").addEventListener("change", async () => {
 
 /* ---------------- Facebook task ---------------- */
 
-const FB_KEYS = { last: "fb_last", task: "fb_task_type", mail: "fb_mail_provider", country: "fb_number_country" };
+const FB_KEYS = {
+  last: "fb_last", task: "fb_task_type", mail: "fb_mail_provider",
+  country: "fb_number_country", contact: "fb_contact_mode", numberBot: "fb_number_bot",
+};
+
+const renderFbContact = () => {
+  const mode = $("fbContactMode") ? $("fbContactMode").value : "number";
+  const numberFields = $("fbNumberFields");
+  const mailFields = $("fbMailFields");
+  if (numberFields) numberFields.style.display = mode === "mail" ? "none" : "";
+  if (mailFields) mailFields.style.display = mode === "mail" ? "" : "none";
+};
 
 const renderFb = (state) => {
   const badge = $("fbBadge");
@@ -689,11 +700,16 @@ const renderFbState = async (state) => {
 };
 
 const loadFb = async () => {
-  const stored = await chrome.storage.local.get([FB_KEYS.last, FB_KEYS.task, FB_KEYS.mail, FB_KEYS.country]);
+  const stored = await chrome.storage.local.get([
+    FB_KEYS.last, FB_KEYS.task, FB_KEYS.mail, FB_KEYS.country, FB_KEYS.contact, FB_KEYS.numberBot,
+  ]);
   $("fbTask").value = stored[FB_KEYS.task] || "cookies";
+  $("fbContactMode").value = stored[FB_KEYS.contact] === "mail" ? "mail" : "number";
+  $("fbNumberBot").value = stored[FB_KEYS.numberBot] || "EARNOTPPANELBOT";
   $("fbNumberCountry").value = stored[FB_KEYS.country] || "United V1";
   fbMailProvider = stored[FB_KEYS.mail] || "mailcx";
   renderFbMail();
+  renderFbContact();
   await renderFbState(stored[FB_KEYS.last] || null);
 };
 
@@ -703,6 +719,13 @@ $("fbTask").addEventListener("change", async () => {
 $("fbNumberCountry").addEventListener("change", async () => {
   await chrome.storage.local.set({ [FB_KEYS.country]: $("fbNumberCountry").value });
 });
+$("fbContactMode").addEventListener("change", async () => {
+  await chrome.storage.local.set({ [FB_KEYS.contact]: $("fbContactMode").value });
+  renderFbContact();
+});
+$("fbNumberBot").addEventListener("change", async () => {
+  await chrome.storage.local.set({ [FB_KEYS.numberBot]: $("fbNumberBot").value });
+});
 
 $("fbRun").addEventListener("click", async () => {
   const button = $("fbRun");
@@ -710,12 +733,19 @@ $("fbRun").addEventListener("click", async () => {
   button.textContent = "Starting…";
   $("fbBadge").textContent = "running";
   $("fbBadge").className = "badge grey";
-  $("fbStatus").textContent = "Getting a mobile number from @EARNOTPPANELBOT…";
+  const contact = $("fbContactMode").value === "mail" ? "mail" : "number";
+  $("fbStatus").textContent = contact === "mail"
+    ? "Getting Facebook details from @EasyIncomeX0Bot and creating a mailbox…"
+    : "Getting Facebook details from @EasyIncomeX0Bot and a number from the number bot…";
   setStatus("Facebook task starting…", "info");
   const task = $("fbTask").value;
   const country = $("fbNumberCountry").value || "United V1";
+  const numberBot = $("fbNumberBot").value || "EARNOTPPANELBOT";
   fbMailProvider = ($("fbMailProvider") && $("fbMailProvider").value) || fbMailProvider || "mailcx";
-  await chrome.storage.local.set({ [FB_KEYS.task]: task, [FB_KEYS.mail]: fbMailProvider, [FB_KEYS.country]: country });
+  await chrome.storage.local.set({
+    [FB_KEYS.task]: task, [FB_KEYS.mail]: fbMailProvider, [FB_KEYS.country]: country,
+    [FB_KEYS.contact]: contact, [FB_KEYS.numberBot]: numberBot,
+  });
   const result = await chrome.runtime.sendMessage({ action: "fb.preset", task })
     .catch((error) => ({ ok: false, error: error.message }));
   renderFb(result);
@@ -737,7 +767,7 @@ $("fbTest").addEventListener("click", async () => {
   if (result && result.ok) {
     const telegram = (result.health && result.health.telegram) || {};
     const bots = telegram.target_bots || [];
-    const ready = telegram.connected && (bots.includes("EARNOTPPANELBOT") || telegram.target_configured);
+    const ready = telegram.connected && (bots.includes("EasyIncomeX0Bot") || bots.includes("EARNOTPPANELBOT") || telegram.target_configured);
     $("fbStatus").textContent = ready
       ? "Backend reachable. Telegram connected. Targets: " + (bots.join(", ") || "configured")
       : "Backend reachable, but Telegram or the Facebook target is not ready.";
