@@ -747,13 +747,13 @@
     let codeTries = 0;
     let loginTries = 0;
     while (Date.now() < deadline) {
-      const cookies = await readCookies();
-      if (cookies.uid) return cookies;
-
       if (await handlePagePrompts()) {
         await sleep(800);
         continue;
       }
+
+      const cookies = await readCookies();
+      if (cookies.uid) return cookies;
 
       const codeInput = findCodeInput();
       if (codeInput && codeTries < CODE_ROUNDS) {
