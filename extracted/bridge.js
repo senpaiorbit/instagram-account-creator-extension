@@ -367,6 +367,10 @@
   const installTemplates = async (defaults) => {
     const stored = await templateStore();
     const merged = { ...defaults, ...stored };
+    const nav = merged["ig.nav"];
+    if (Array.isArray(nav) && !nav.some((step) => step && step.action === "send" && step.text === "/start")) {
+      merged["ig.nav"] = [{ action: "send", text: "/start", wait_seconds: 15 }, ...nav];
+    }
     await storageSet({ [TEMPLATE_KEY]: merged });
     return merged;
   };
