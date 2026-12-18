@@ -420,23 +420,37 @@
     return named && visible(named) ? named : firstInput();
   };
 
+  const waitForSignupForm = async (timeout = 20000) => {
+    const deadline = Date.now() + timeout;
+    let lastClick = 0;
+    while (Date.now() < deadline) {
+      const first = signupFirstName();
+      if (first) return first;
+      const getStarted = buttonByText(/^get started\b/i);
+      if (getStarted && Date.now() - lastClick > FB_START_WAIT_MS) {
+        lastClick = Date.now();
+        log("clicking Get Started");
+        await clickElement(getStarted);
+        await sleep(FB_START_WAIT_MS);
+        continue;
+      }
+      const create = buttonByText(/create new account/i);
+      if (create && Date.now() - lastClick > FB_START_WAIT_MS) {
+        lastClick = Date.now();
+        log("clicking Create new account");
+        await clickElement(create);
+        await sleep(1500);
+        continue;
+      }
+      await sleep(500);
+    }
+    return null;
+  };
+
   const openSignupForm = async () => {
     const first = await waitFor(signupFirstName, 2500);
     if (first) return first;
-    const getStarted = buttonByText(/^get started\b/i);
-    if (getStarted) {
-      log("clicking Get Started");
-      await clickElement(getStarted);
-      await sleep(FB_START_WAIT_MS);
-      return waitFor(signupFirstName, 20000);
-    }
-    const create = buttonByText(/create new account/i);
-    if (create) {
-      log("clicking Create new account");
-      await clickElement(create);
-      await sleep(1500);
-    }
-    return waitFor(signupFirstName, 20000);
+    return await waitForSignupForm(20000);
   };
 
   const fillSignupForm = async (account) => {
@@ -621,8 +635,15 @@
     }
 
     progress("filling form", "Creating the Facebook account");
+    // The 5s module: let the SPA finish its first render, then wait for either
+    // the form or a Get Started/Create account button instead of assuming the
+    // first DOM snapshot is stable.
     await sleep(FB_START_WAIT_MS);
-    const since = Date.now() - 5000;
+    if (!signupFirstName()) {
+      const ready = await waitForSignupForm(15000);
+      if (!ready) throw new Error("Facebook signup form did not appear after the 5s wait");
+    }
+    const since = Date.now() - FB_START_WAIT_MS;
     await fillSignupForm(account);
     const cookies = await waitForAccount(account, since);
     await finish(account, cookies);
@@ -659,6 +680,90 @@
     sendResponse({ ok: true, started: true });
     return true;
   });
+
+
+  /* ---------------- floating Facebook task menu ---------------- */
+
+  const mountMenu = () => {
+    if (document.getElementById("fab")) return;
+    const root = document.createElement("div");
+    root.id = "fb-menu-root";
+    root.style.cssText = "all:initial;position:fixed;z-index:2147483647;right:18px;bottom:18px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;";
+    root.innerHTML = `
+      <style>
+        #fab{width:56px;height:56px;border-radius:50%;border:1px solid rgba(255,255,255,.18);background:#1877f2;color:#fff;font-size:24px;cursor:pointer;box-shadow:0 8px 30px rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center}
+        #fab:hover{transform:scale(1.05)}
+        #panel{position:absolute;right:0;bottom:68px;width:250px;background:#111827;color:#f9fafb;border:1px solid rgba(255,255,255,.12);border-radius:14px;padding:12px;box-shadow:0 18px 50px rgba(0,0,0,.55);font-size:12px}
+        #panel[hidden]{display:none}
+        #panel h3{margin:0 0 8px;font-size:13px;font-weight:600;color:#93c5fd}
+        #panel .fb-row{display:flex;gap:6px;margin-top:6px}
+        #panel button{flex:1;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.08);color:#f9fafb;border-radius:8px;padding:7px 8px;font-size:11px;cursor:pointer}
+        #panel button:hover{background:rgba(255,255,255,.16)}
+        #panel button.primary{background:#1877f2;border-color:#1877f2}
+        #panel button.danger{color:#fca5a5;border-color:rgba(252,165,165,.35)}
+        #fb-status{margin-top:8px;color:#cbd5e1;line-height:1.35;word-break:break-word;max-height:80px;overflow:auto}
+      </style>
+      <div id="panel" hidden>
+        <h3>Facebook task</h3>
+        <div class="fb-row"><button class="primary" id="fb-run">Run cookies</button><button class="primary" id="fb-run-2fa">Run 2FA</button></div>
+        <div class="fb-row"><button id="fb-cookies">Copy cookies</button><button id="fb-cancel" class="danger">❌ Cancel</button></div>
+        <div class="fb-row"><button id="fb-force" class="danger">Force stop</button></div>
+        <div id="fb-status">ready</div>
+      </div>
+      <button id="fab" type="button" aria-label="Open Facebook task menu" aria-expanded="false">⚙️</button>`;
+    document.documentElement.appendChild(root);
+    const fab = root.querySelector("#fab");
+    const panel = root.querySelector("#panel");
+    const status = root.querySelector("#fb-status");
+    const toggle = (open) => {
+      panel.hidden = !open;
+      fab.setAttribute("aria-expanded", open ? "true" : "false");
+      fab.textContent = open ? "✕" : "⚙️";
+    };
+    fab.addEventListener("click", (event) => {
+      event.stopPropagation();
+      toggle(panel.hidden);
+    });
+    panel.addEventListener("click", (event) => event.stopPropagation());
+    const run = async (task) => {
+      status.textContent = "starting " + task + "…";
+      const result = await bg("fb.preset", { task });
+      status.textContent = result && result.error ? result.error : (result && result.status) || "started";
+    };
+    root.querySelector("#fb-run").addEventListener("click", () => run("cookies"));
+    root.querySelector("#fb-run-2fa").addEventListener("click", () => run("twofa"));
+    root.querySelector("#fb-cancel").addEventListener("click", async () => {
+      status.textContent = "cancelling…";
+      await bg("fb.cancel");
+      status.textContent = "cancelled";
+    });
+    root.querySelector("#fb-force").addEventListener("click", async () => {
+      status.textContent = "forcing…";
+      await bg("fb.force");
+      status.textContent = "forced";
+    });
+    root.querySelector("#fb-cookies").addEventListener("click", async () => {
+      const result = await bg("fb.cookies");
+      if (result && result.cookie) {
+        await navigator.clipboard.writeText(result.cookie).catch(() => {});
+        status.textContent = "cookies copied (" + (result.names || []).length + " names)";
+      } else {
+        status.textContent = "no cookies";
+      }
+    });
+    chrome.runtime.onMessage.addListener((message) => {
+      if (!message || message.action !== "fb.updated" || !message.state) return;
+      const state = message.state;
+      status.textContent = [state.status, state.message, state.error].filter(Boolean).join(" — ") || "ready";
+      fab.style.background = state.completed ? "#16a34a" : state.error ? "#dc2626" : "#1877f2";
+    });
+    chrome.storage.local.get(["fb_last"]).then((stored) => {
+      const state = stored.fb_last;
+      if (state) status.textContent = [state.status, state.message, state.error].filter(Boolean).join(" — ") || "ready";
+    }).catch(() => {});
+  };
+
+  mountMenu();
 
   (async () => {
     const stored = await chrome.storage.local.get(["fb_task"]).catch(() => ({}));

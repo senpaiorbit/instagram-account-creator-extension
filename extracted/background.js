@@ -8,6 +8,10 @@
  * script only has to ask for "the newest code".
  */
 
+importScripts("bridge.js", "templates.js");
+
+Bridge.installTemplates(globalThis.BRIDGE_TEMPLATES || {}).catch(() => {});
+
 const logs = [];
 const MAX_LOGS = 300;
 
@@ -604,37 +608,16 @@ const createMailbox = async (provider) => {
  *  render backend preset
  * ------------------------------------------------------------------ */
 
-const BACKEND_DEFAULT_URL = "https://telegram-userbot-bridge-dhcr.onrender.com";
-const BACKEND_DEFAULT_KEY = "gbdgHI98RD7cDhts6uzlrjcr_aL-aLe60LaYJhUjh9jZL5o0lZj3uY-7gaONq_YE";
-const BACKEND_DEFAULT_TWOFA = "rnd_XKCMd5WEk1pekpjGO1uvohiBOEpB";
-const BACKEND_LEGACY_TWOFA = "rnd_jzIfJRf9nWnzP4sQ1pW1Ax4ErMLv";
 const BACKEND_CLIENT_ID = "ig-extension";
 
-const BACKEND_NAV_STEPS = [
-  { action: "click", label: "Tasks", wait_seconds: 10, optional: true },
-  { action: "click", label: "Create Inst", wait_seconds: 10, optional: true },
-  { action: "click", label: "Start", wait_seconds: 30, optional: true },
-];
 
-const backendConfig = async () => {
-  const r = await chrome.storage.local.get([
-    "ig_backend_url", "ig_backend_key", "ig_backend_twofa", "ig_backend_session",
-  ]);
-  const storedTwofa = String(r.ig_backend_twofa || "").trim();
-  const twofa = !storedTwofa || storedTwofa === BACKEND_LEGACY_TWOFA
-    ? BACKEND_DEFAULT_TWOFA
-    : storedTwofa;
-  if (storedTwofa !== twofa) {
-    chrome.storage.local.set({ ig_backend_twofa: twofa }).catch(() => {});
-  }
-  return {
-    url: String(r.ig_backend_url || BACKEND_DEFAULT_URL).replace(/\/+$/, ""),
-    key: String(r.ig_backend_key || BACKEND_DEFAULT_KEY),
-    twofa,
-    sessionId: String(r.ig_backend_session || ""),
-    cursorKey: "ig_backend_cursor",
-  };
-};
+
+const backendConfig = async () => Bridge.config({
+  user: "ig-extension",
+  flow: "IG",
+  sessionKey: "ig_backend_session",
+  cursorKey: "ig_backend_cursor",
+});
 
 const backendTextError = (text, status) => {
   const value = String(text || "").trim();
@@ -701,18 +684,7 @@ const backendCode = (text, digits) => {
   return m ? m[1] : "";
 };
 
-const backendFlow = async (cfg, sessionId, steps, opts = {}) => {
-  if (opts.probe !== false) await backendProbe(cfg, sessionId, { timeout: 3000 });
-  const run = () => backendFetch(cfg.url, cfg.key, `/api/v1/sessions/${sessionId}/flows/create-task`, {
-    method: "POST",
-    body: {
-      twofa_key: cfg.twofa,
-      create_button: "Create Task",
-      timeout_seconds: 30,
-      steps,
-    },
-    timeout: 420000,
-  });
+const backendRunWithRetry = async (cfg, run) => {
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
       const flow = await run();
@@ -720,7 +692,7 @@ const backendFlow = async (cfg, sessionId, steps, opts = {}) => {
       return flow;
     } catch (e) {
       if (backendBusyError(e)) {
-        await backendCancelBestEffort(cfg, sessionId);
+        await backendCancelBestEffort(cfg, cfg.sessionId);
         await sleep(1500);
         continue;
       }
@@ -731,10 +703,20 @@ const backendFlow = async (cfg, sessionId, steps, opts = {}) => {
   return await run();
 };
 
-const backendMessages = (cfg, sessionId, after) =>
-  backendFetch(cfg.url, cfg.key, `/api/v1/sessions/${sessionId}/messages?after=${after || 0}&limit=50`, {
-    timeout: 30000,
-  });
+const backendFlow = async (cfg, sessionId, steps, opts = {}) => {
+  cfg.sessionId = sessionId;
+  return await backendRunWithRetry(cfg, () => Bridge.runFlow(cfg, steps, {
+    timeout: 30,
+    vars: { twofa_key: cfg.twofa },
+    ...opts,
+  }));
+};
+
+const backendMessages = async (cfg, sessionId, after) => {
+  cfg.sessionId = sessionId;
+  const batch = await Bridge.messages(cfg, after || 0);
+  return { messages: batch.messages || [], next_cursor: batch.next_cursor || 0 };
+};
 
 const backendSetCursor = async (value, key = "ig_backend_cursor") => {
   try { await chrome.storage.local.set({ [key]: Number(value) || 0 }); } catch (e) {}
@@ -785,30 +767,50 @@ const backendTexts = (data) => {
   return out;
 };
 
-const backendSendText = (cfg, sessionId, text, timeout = 45000) =>
-  backendFetch(cfg.url, cfg.key, `/api/v1/sessions/${sessionId}/messages`, {
-    method: "POST",
-    body: { text },
-    timeout,
+const backendSendText = async (cfg, sessionId, text, timeout = 45000) => {
+  cfg.sessionId = sessionId;
+  return await Bridge.send(cfg, {
+    msg: text,
+    type: "text",
+    wait: Math.max(1, Math.min(60, Math.round(timeout / 1000))),
   });
+};
 
 /** Send a bot command and wait for its incoming reply. */
 const backendCommand = async (cfg, sessionId, text, timeout = 6000) => {
+  cfg.sessionId = sessionId;
+  const run = async () => {
+    const before = await backendMessages(cfg, sessionId, 0).catch(() => null);
+    const seen = new Set(((before && before.messages) || []).map((m) =>
+      m && m.sequence != null ? "s:" + m.sequence : "t:" + String((m && m.text) || "")
+    ));
+    let out;
+    if (text === BACKEND_BALANCE_COMMAND) {
+      out = await Bridge.sendTemplate(cfg, "command.balance", Math.max(1, timeout / 1000));
+    } else if (text === BACKEND_CANCEL_COMMAND) {
+      out = await Bridge.sendTemplate(cfg, "command.cancel", Math.max(1, timeout / 1000));
+    } else {
+      out = await backendSendText(cfg, sessionId, text, timeout);
+    }
+    const direct = String((out && out.text) || "").trim();
+    if (direct) return direct;
+    const found = await backendPollMessages(
+      cfg,
+      sessionId,
+      (all, batch) => (batch || []).find((m) => {
+        if (!m || !String(m.text || "").trim()) return false;
+        if (String(m.direction || "").toLowerCase() === "out") return false;
+        const key = m.sequence != null ? "s:" + m.sequence : "t:" + String(m.text || "");
+        return !seen.has(key);
+      }) || null,
+      timeout,
+      { waitRateLimit: true }
+    );
+    return found.hit ? String(found.hit.text || "").trim() : "";
+  };
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
-      const before = await backendMessages(cfg, sessionId, await backendGetCursor(cfg.cursorKey)).catch(() => null);
-      if (before && before.next_cursor != null) await backendSetCursor(before.next_cursor, cfg.cursorKey);
-      await backendSendText(cfg, sessionId, text);
-      const found = await backendPollMessages(
-        cfg,
-        sessionId,
-        (all, batch) => (batch || []).find(
-          (m) => m && String(m.text || "").trim() && String(m.direction || "").toLowerCase() !== "out"
-        ) || null,
-        timeout,
-        { waitRateLimit: true }
-      );
-      const reply = found.hit ? String(found.hit.text || "").trim() : "";
+      const reply = await run();
       if (await backendWaitRateLimit(reply)) continue;
       return reply;
     } catch (e) {
@@ -816,7 +818,7 @@ const backendCommand = async (cfg, sessionId, text, timeout = 6000) => {
       throw e;
     }
   }
-  return "";
+  return await run();
 };
 
 const BACKEND_CANCEL_COMMAND = "❌ Cancel";
@@ -840,8 +842,8 @@ const backendCancelBotFlow = async (cfg, sessionId, timeout = 8000) => {
 const backendCancelBestEffort = async (cfg, sessionId) => {
   if (!cfg || !sessionId) return false;
   try {
-    await backendSendText(cfg, sessionId, BACKEND_CANCEL_COMMAND, 15000);
-    await sleep(2000);
+    await backendSendText(cfg, sessionId, BACKEND_CANCEL_COMMAND, 5000);
+    await sleep(500);
     return true;
   } catch (e) {
     return false;
@@ -963,10 +965,18 @@ const backendButtonSeen = (messages, label) => {
 };
 
 const backendClick = async (cfg, sessionId, label, wait, optional = true, opts = {}) => {
-  const flow = await backendFlow(cfg, sessionId, [
-    { action: "click", label, wait_seconds: wait, optional },
-  ], opts);
+  cfg.sessionId = sessionId;
+  const flow = await backendRunWithRetry(cfg, () => Bridge.click(cfg, label, wait, optional));
   if (flow && flow.next_cursor != null) await backendSetCursor(flow.next_cursor, cfg.cursorKey);
+  if (flow && (!flow.steps || !flow.steps.length)) {
+    flow.steps = [{
+      action: "click",
+      label,
+      status: flow.status === "skipped" ? "skipped" : "done",
+      message: flow.reply || null,
+      codes: [],
+    }];
+  }
   return flow;
 };
 
@@ -1204,10 +1214,7 @@ const backendClearCookies = async () => {
 const backendStopSession = async (cfg) => {
   if (!cfg || !cfg.sessionId) return null;
   try {
-    return await backendFetch(cfg.url, cfg.key, `/api/v1/sessions/${cfg.sessionId}/stop`, {
-      method: "POST",
-      timeout: 20000,
-    });
+    return await Bridge.stop(cfg);
   } catch (e) {
     return null;
   }
@@ -1266,9 +1273,7 @@ const backendResetForRetry = async () => {
     await backendCancelBotFlow(cfg, cfg.sessionId, 5000);
   }
   await backendStopSession(cfg);
-  await backendWipeTabs();
-  await backendClearCookies();
-  await backendClearSiteData();
+  await Promise.all([backendWipeTabs(), backendClearCookies(), backendClearSiteData()]);
   await backendClearState();
 };
 
@@ -1312,13 +1317,9 @@ const sendBackendCreate = async (tabId, account, restarts = 0) => {
 const backendPresetOnce = async (restarts = 0) => {
   const cfg = await backendConfig();
   if (!cfg.key) throw new Error("Backend X-Key is not configured.");
-  const session = await backendFetch(cfg.url, cfg.key, "/api/v1/sessions?flow=IG", {
-    method: "POST",
-    body: { label: "ig-extension" },
-    timeout: 45000,
-  });
-  const sessionId = session && session.session_id;
-  if (!sessionId) throw new Error("Backend returned no session id");
+  cfg.sessionId = "";
+  const sessionId = await Bridge.ensureSession(cfg);
+  await Bridge.registerTemplates(cfg);
   await chrome.storage.local.set({
     ig_backend_session: sessionId,
     ig_backend_cursor: 0,
@@ -1326,7 +1327,7 @@ const backendPresetOnce = async (restarts = 0) => {
   });
   pushLog("backend preset: session " + sessionId);
 
-  const nav = await backendFlow(cfg, sessionId, BACKEND_NAV_STEPS);
+  const nav = await Bridge.runTemplate(cfg, "ig.nav", { twofa_key: cfg.twofa });
   await backendSetCursor((nav && nav.next_cursor) || 0, cfg.cursorKey);
   const account = backendAccountFromFlow(nav) || await backendFindAccount(cfg, sessionId, 90000);
   if (!account || !account.email || !account.username) {
@@ -1437,11 +1438,8 @@ const backendNextAccount = async () => {
     await backendCancelBotFlow(cfg, cfg.sessionId, 5000);
     await backendStopSession(cfg);
   }
-  await backendWipeTabs();
-  await backendClearCookies();
-  await backendClearSiteData();
+  await Promise.all([backendWipeTabs(), backendClearCookies(), backendClearSiteData(), backendDetachTabs()]);
   await backendClearState();
-  await backendDetachTabs();
   await chrome.storage.local.set({ ig_backend_restarts: 0 });
   await sleep(1500);
   const result = await backendPreset({ restarts: 0 });
@@ -1452,10 +1450,7 @@ const backendStop = async () => {
   const cfg = await backendConfig();
   if (!cfg.key) throw new Error("Set the backend X-Key in the popup first.");
   if (!cfg.sessionId) throw new Error("No backend session to stop.");
-  const data = await backendFetch(cfg.url, cfg.key, `/api/v1/sessions/${cfg.sessionId}/stop`, {
-    method: "POST",
-    timeout: 45000,
-  });
+  const data = await Bridge.stop(cfg);
   try { await chrome.storage.local.set({ ig_backend_assist: false }); } catch (e) {}
   return { ok: true, sessionId: cfg.sessionId, message: (data && data.message) || "stopped" };
 };
@@ -1477,9 +1472,13 @@ const FB_KEYS = [
 ];
 
 const fbConfig = async () => {
-  const cfg = await backendConfig();
-  const r = await chrome.storage.local.get(["fb_session"]);
-  return { ...cfg, sessionId: String(r.fb_session || ""), cursorKey: "fb_cursor" };
+  const cfg = await Bridge.config({
+    user: "fb-extension",
+    flow: "FB",
+    sessionKey: "fb_session",
+    cursorKey: "fb_cursor",
+  });
+  return cfg;
 };
 
 const fbBroadcast = (state) => {
@@ -1657,10 +1656,7 @@ const fbClearState = async () => {
 const fbStopSession = async (cfg) => {
   if (!cfg || !cfg.sessionId) return null;
   try {
-    return await backendFetch(cfg.url, cfg.key, `/api/v1/sessions/${cfg.sessionId}/stop`, {
-      method: "POST",
-      timeout: 20000,
-    });
+    return await Bridge.stop(cfg);
   } catch (e) {
     return null;
   }
@@ -1679,23 +1675,13 @@ const fbPresetOnce = async (opts = {}) => {
   const taskKind = opts.task === "twofa" ? "twofa" : "cookies";
   const task = FB_TASK_LABELS[taskKind];
   await chrome.storage.local.set({ fb_task_type: taskKind });
-  const session = await backendFetch(cfg.url, cfg.key, "/api/v1/sessions?flow=FB", {
-    method: "POST",
-    body: { label: "fb-extension" },
-    timeout: 45000,
-  });
-  const sessionId = session && session.session_id;
-  if (!sessionId) throw new Error("Backend returned no session id");
+  cfg.sessionId = "";
+  const sessionId = await Bridge.ensureSession(cfg);
+  await Bridge.registerTemplates(cfg);
   await chrome.storage.local.set({ fb_session: sessionId, fb_cursor: 0 });
   pushLog("fb preset: session " + sessionId + " (flow=FB, @" + FB_TARGET_BOT + ")");
 
-  const steps = [
-    { action: "click", label: "Tasks ▸", wait_seconds: 8, optional: true },
-    { action: "click", label: "Facebook Tasks", wait_seconds: 8, optional: true },
-    { action: "click", label: "Anymail/Number", wait_seconds: 8, optional: true },
-    { action: "click", label: task, wait_seconds: 25, optional: true },
-  ];
-  const nav = await backendFlow(cfg, sessionId, steps);
+  const nav = await Bridge.runTemplate(cfg, "fb.nav." + taskKind, { twofa_key: cfg.twofa });
   await backendSetCursor((nav && nav.next_cursor) || 0, cfg.cursorKey);
   const details = fbAccountFromFlow(nav) || await fbFindAccount(cfg, sessionId, 60000);
   if (!details || !details.firstName || !details.password) {
@@ -1733,33 +1719,41 @@ const fbPresetOnce = async (opts = {}) => {
 
 const fbPreset = async (opts = {}) => {
   let last = null;
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (let attempt = 1; attempt <= 5; attempt++) {
     try {
       return await fbPresetOnce(opts);
     } catch (e) {
       last = e;
       const msg = e && (e.message || String(e)) || "unknown";
-      pushLog("fb preset attempt " + attempt + " failed: " + msg);
+      pushLog("fb preset attempt " + attempt + "/5 failed: " + msg);
       const cfg = await fbConfig();
       if (cfg.sessionId) {
-        await backendCancelBotFlow(cfg, cfg.sessionId, 5000);
+        await backendCancelBotFlow(cfg, cfg.sessionId, 5000).catch(() => {});
         await fbStopSession(cfg);
       }
       await fbClearState();
-      await sleep(1500);
+      await sleep(1000 * attempt);
     }
   }
   throw last;
 };
 
 const fbSendAndExpect = async (cfg, sessionId, text, expect, timeout = 30000) => {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const reply = await backendCommand(cfg, sessionId, text, timeout);
-    if (await backendWaitRateLimit(reply)) continue;
-    if (expect.test(reply)) return reply;
-    if (reply) throw new Error("Bot replied unexpectedly: " + reply.slice(0, 180));
+  let last = "";
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const reply = await backendCommand(cfg, sessionId, text, timeout);
+      if (await backendWaitRateLimit(reply)) continue;
+      if (expect.test(reply)) return reply;
+      last = reply || "";
+      if (reply) pushLog("fb unexpected reply (attempt " + (attempt + 1) + "): " + reply.slice(0, 180));
+    } catch (e) {
+      last = e && (e.message || String(e)) || "";
+      pushLog("fb send failed (attempt " + (attempt + 1) + "): " + last);
+    }
+    await sleep(1500 * (attempt + 1));
   }
-  throw new Error("Bot did not answer after sending " + text.slice(0, 40));
+  throw new Error("Bot did not answer after sending " + text.slice(0, 40) + (last ? ": " + last.slice(0, 160) : ""));
 };
 
 const fbFinish = async ({ uid, cookie, account: suppliedAccount, twofaSecret }) => {
@@ -1786,9 +1780,13 @@ const fbFinish = async ({ uid, cookie, account: suppliedAccount, twofaSecret }) 
     ok: true, started: true, completed: false, sessionId: cfg.sessionId,
     status: "sending uid", uid, account, at: Date.now(),
   });
-  let sendUid = await backendClickWhenReady(cfg, cfg.sessionId, "Send UID", 25, 15000, { probe: false });
-  if (!sendUid) {
-    sendUid = await backendClickMatching(cfg, cfg.sessionId, /send\s*uid/i, "Send UID", 25, 15000);
+  let sendUid = null;
+  for (let attempt = 0; attempt < 3 && !sendUid; attempt++) {
+    sendUid = await backendClickWhenReady(cfg, cfg.sessionId, "Send UID", 25, 15000, { probe: false });
+    if (!sendUid) {
+      sendUid = await backendClickMatching(cfg, cfg.sessionId, /send\s*uid/i, "Send UID", 25, 15000);
+    }
+    if (!sendUid) await sleep(2000 * (attempt + 1));
   }
   if (!sendUid) throw new Error("Bot did not show the Send UID button");
   await fbSendAndExpect(
@@ -1810,11 +1808,20 @@ const fbFinish = async ({ uid, cookie, account: suppliedAccount, twofaSecret }) 
   });
   const reply = await fbSendAndExpect(cfg, cfg.sessionId, cookie, /ok,?\s*done|code and cookies|received/i, 40000);
 
+  let doneReply = "";
   if (/ok,?\s*done/i.test(reply)) {
-    const flow = await backendClick(cfg, cfg.sessionId, "Ok, done", 25, true, { probe: false });
+    let flow = null;
+    for (let attempt = 0; attempt < 3 && !flow; attempt++) {
+      flow = await backendClick(cfg, cfg.sessionId, "Ok, done", 25, true, { probe: false });
+      if (!flow) await sleep(2000 * (attempt + 1));
+    }
     if (!flow) throw new Error("Bot did not accept the Ok, done button");
+    const hit = (flow.messages || []).find((m) =>
+      /task is complete|under review|payment will be credited/i.test(m.text || "")
+    );
+    if (hit) doneReply = String(hit.text || "").trim();
   }
-  const done = await backendPollMessages(
+  const done = doneReply ? { hit: doneReply } : await backendPollMessages(
     cfg,
     cfg.sessionId,
     (all) => {
@@ -1914,6 +1921,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   /* ---------------- render backend preset ---------------- */
 
   if (msg.action === "ig.backend.preset") {
+    pushLog("ig.backend.preset requested");
     (async () => {
       try {
         const cfg = await backendConfig();
@@ -1921,11 +1929,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           await backendCancelBestEffort(cfg, cfg.sessionId);
           await backendStopSession(cfg);
         }
-        await backendWipeTabs();
-        await backendClearCookies();
-        await backendClearSiteData();
+        await Promise.all([
+          backendWipeTabs(), backendClearCookies(), backendClearSiteData(), backendDetachTabs(),
+        ]);
         await backendClearState();
-        await backendDetachTabs();
         await chrome.storage.local.set({ ig_backend_restarts: 0 });
         const result = await backendPreset();
         await chrome.storage.local.set({ ig_backend_last: result });
@@ -2016,11 +2023,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const secret = String(msg.secret || "").replace(/\s+/g, "");
         const raw = secret || cfg.twofa;
         const text = raw.match(/.{1,4}/g).join(" ");
-        await backendFetch(cfg.url, cfg.key, `/api/v1/sessions/${cfg.sessionId}/messages`, {
-          method: "POST",
-          body: { text },
-          timeout: 45000,
-        });
+        await backendSendText(cfg, cfg.sessionId, text, 45000);
         const code = await backendPollCode(cfg, cfg.sessionId, 6, 90000);
         sendResponse(code ? { ok: true, code } : { ok: false, error: "No one-time 2FA code from the bot" });
       } catch (e) {
