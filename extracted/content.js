@@ -2149,6 +2149,13 @@
   };
 
   const fillMetaBirthday = async () => {
+    const dateInput = $('input[type="date"]');
+    if (dateInput && isVisible(dateInput)) {
+      setNativeValue(dateInput, SIGNUP_BIRTHDAY_ISO);
+      await sleep(500);
+      return true;
+    }
+
     const selects = $$("select").filter(isVisible);
     for (const el of selects) {
       const opts = [...el.options].map((o) => String(o.textContent || "").trim().toLowerCase());
@@ -2184,6 +2191,7 @@
       }
     }
     await sleep(250);
+    return true;
   };
 
   const fillMetaSignup = async () => {
@@ -2445,6 +2453,17 @@
             }
           }
           await sleep(600);
+          await clickText("Next", 3000, { exact: true });
+          await sleep(1500);
+          continue;
+        }
+
+        const birthdayCombos = $$('[role="combobox"], [aria-haspopup="listbox"]').filter(isVisible)
+          .filter((el) => /month|day|year/i.test(el.getAttribute("aria-label") || el.textContent || ""));
+        if (birthdayCombos.length >= 3) {
+          log("birthday picker detected — selecting month, day and year");
+          await fillMetaBirthday();
+          await sleep(500);
           await clickText("Next", 3000, { exact: true });
           await sleep(1500);
           continue;

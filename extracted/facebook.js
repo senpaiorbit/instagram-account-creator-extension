@@ -202,10 +202,12 @@
   };
 
   const firstInput = () =>
-    visibleNamed("input[name='firstname']") || inputByAutocomplete("given-name") || inputByLabel(/first name/i);
+    visibleNamed("input[name='firstname']") || inputByAutocomplete("given-name") ||
+    inputByLabel(/first name|given name/i);
 
   const lastInput = () =>
-    visibleNamed("input[name='lastname']") || inputByAutocomplete("family-name") || inputByLabel(/last name/i);
+    visibleNamed("input[name='lastname']") || inputByAutocomplete("family-name") ||
+    inputByLabel(/last name|surname|family name/i);
 
   const emailInput = () =>
     visibleNamed("input[name='reg_email__']") || inputByAutocomplete("email") ||
@@ -241,7 +243,12 @@
           .filter(Boolean).join(" ")
       ));
     if (textInput) {
-      await setInput(textInput, `${month}/${day}/${year}`);
+      const hint = [
+        textInput.getAttribute("aria-label"), textInput.name,
+        textInput.placeholder, textInput.autocomplete,
+      ].filter(Boolean).join(" ");
+      const dayFirst = /dd\s*[\/.-]\s*mm/i.test(hint) || /day\s*[\/.-]\s*month/i.test(hint);
+      await setInput(textInput, dayFirst ? `${day}/${month}/${year}` : `${month}/${day}/${year}`);
       return true;
     }
     const monthSelect = $("select[name='birthday_month']");

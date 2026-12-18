@@ -115,18 +115,18 @@ document.getElementById('submit').onclick = () => {{
 </body></html>"""
         return html.replace("__UID__", UID)
 
-    html = f"""<!doctype html><html><head><title>Facebook</title></head><body>
+    html = rf"""<!doctype html><html><head><title>Facebook</title></head><body>
 <div id="metaStart">
   <h1>Get started on Facebook with a Meta Account</h1>
   <div role="button" id="getStarted" aria-label="Get started">Get started</div>
   <div role="button" aria-label="Find my account">Find my account</div>
 </div>
 <div id="nameStep" style="display:none">
-  <input aria-label="First name"><input aria-label="Last name">
+  <input aria-label="First name"><input aria-label="Surname">
   <div role="button" id="nameNext">Next</div>
 </div>
 <div id="birthdayStep" style="display:none">
-  <input aria-label="Birthday (MM/DD/YYYY)">
+  <input aria-label="Date of birth (DD/MM/YYYY)">
   <div role="button" id="birthdayNext">Next</div>
 </div>
 <div id="genderStep" style="display:none">
@@ -151,10 +151,20 @@ document.getElementById('getStarted').onclick = () => {{
   document.getElementById('nameStep').style.display = 'block';
 }};
 document.getElementById('nameNext').onclick = () => {{
+  const surname = document.querySelector('input[aria-label="Surname"]');
+  if (!surname || !surname.value.trim()) {{
+    window.__nameError = 'Surname cannot be empty.';
+    return;
+  }}
   document.getElementById('nameStep').style.display = 'none';
   document.getElementById('birthdayStep').style.display = 'block';
 }};
 document.getElementById('birthdayNext').onclick = () => {{
+  const birthday = document.querySelector('input[aria-label="Date of birth (DD/MM/YYYY)"]');
+  if (!birthday || !/^\d{{2}}\/\d{{2}}\/\d{{4}}$/.test(birthday.value)) {{
+    window.__birthdayError = 'Enter a valid date of birth.';
+    return;
+  }}
   document.getElementById('birthdayStep').style.display = 'none';
   document.getElementById('genderStep').style.display = 'block';
 }};
@@ -169,7 +179,7 @@ document.getElementById('submit').onclick = () => {{
   const values = Array.from(document.querySelectorAll('input')).map((input) => input.value).join(' ');
   if (!values.includes('Sophie') || !values.includes('Pereira') ||
       !values.includes('sophie.pereira@outlook.com') || !values.includes('rakib@18') ||
-      !values.includes('05/12/1994') || window.__gender !== 'Male') {{
+      !values.includes('12/05/1994') || window.__gender !== 'Male') {{
     window.__submitError = {{ values, gender: window.__gender }};
     return;
   }}
