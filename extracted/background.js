@@ -335,10 +335,14 @@ const istNew = async (user, domain) => {
     }
   }
 
-  // Daily limit reached? Keep the address the site already handed to this session.
+  // A daily limit can leave the site's own "ig..." address in the session.
+  // Do not accept that; fall back to the custom-name form in mail.js.
   if (!email && auto) {
-    pushLog("instatempmail api: " + (alert || "no new address") + " — keeping " + auto);
-    return { ok: true, email: auto, messages: [], codes: [] };
+    if (/^[a-z]+\d{3}@/i.test(auto)) {
+      pushLog("instatempmail api: " + (alert || "no new address") + " — keeping " + auto);
+      return { ok: true, email: auto, messages: [], codes: [] };
+    }
+    throw new Error(alert || "could not create an animal-name address");
   }
   if (!email) throw new Error(alert || "the site returned no address");
 
@@ -708,15 +712,31 @@ const readInbox = async (providerOverride = "") => {
 const createMailbox = async (provider) => {
   if (provider === "custom") throw new Error("custom provider cannot create a mailbox");
   if (provider === "instatempmail") {
-    let resp;
+    let resp = null;
     try {
       resp = await istNew();
       pushLog("instatempmail api: new address " + resp.email);
     } catch (e) {
-      pushLog("instatempmail api create failed (" + e.message + ") — falling back to the inbox tab");
-      resp = await readInstaTab({ fresh: true });
+      pushLog("instatempmail api create failed (" + e.message + ") — trying the inbox tab");
     }
-    if (!resp.ok || !resp.email) throw new Error(resp.error || "no address yet");
+    if (!resp || !resp.ok || !resp.email || !/^[a-z]+\d{3}@/i.test(resp.email)) {
+      try {
+        resp = await readInstaTab({ fresh: true });
+      } catch (e) {
+        pushLog("instatempmail tab fallback failed (" + e.message + ")");
+        resp = null;
+      }
+    }
+    if (!resp || !resp.ok || !resp.email || !/^[a-z]+\d{3}@/i.test(resp.email)) {
+      pushLog("instatempmail unavailable — falling back to mail.cx");
+      const email = await mailcxNew();
+      await saveBox({ provider: "mailcx", email });
+      await chrome.storage.local.set({
+        ig_mail_provider: "mailcx",
+        [MK.inbox]: { provider: "mailcx", email, codes: [], messages: [], updatedAt: Date.now() },
+      });
+      return { ok: true, email, provider: "mailcx" };
+    }
     await saveBox({ provider, email: resp.email });
     await mergeInbox({
       provider,
@@ -1366,7 +1386,7 @@ const backendFindAccount = async (cfg, sessionId, timeout) => {
 const BACKEND_STATE_KEYS = [
   "ig_backend_session", "ig_backend_cursor", "ig_backend_assist", "ig_backend_account",
   "ig_backend_last", "ig_backend_probe", "ig_backend_restarts",
-  "ig_backend_mail", "ig_backend_cookie_only",
+  "ig_backend_mail", "ig_backend_cookie_only", "ig_mail_inbox",
   "ig_create_state", "ig_signup_email", "ig_signup_mobile", "ig_signup_use_mobile",
   "ig_signup_name", "ig_signup_user", "ig_signup_pass", "ig_signup_auto",
   "ig_username", "ig_password",
@@ -1641,7 +1661,7 @@ const backendPresetOnce = async (restarts = 0) => {
 
   const nav = await Bridge.runTemplate(cfg, "ig.nav." + bot, { twofa_key: cfg.twofa });
   await backendSetCursor((nav && nav.next_cursor) || 0, cfg.cursorKey);
-  const account = backendAccountFromFlow(nav) || await backendFindAccount(cfg, sessionId, 90000);
+  const account = backendAccountFromFlow(nav) || await backendFindAccount(cfg, sessionId, 120000);
   if (!account || !account.username || !account.password) {
     throw new Error("Bot did not send account details (Name/Login/Password)");
   }
@@ -1702,7 +1722,7 @@ const backendPresetOnce = async (restarts = 0) => {
 
 const backendPreset = async (opts = {}) => {
   let last = null;
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (let attempt = 1; attempt <= 5; attempt++) {
     try {
       return await backendPresetOnce(opts.restarts || 0);
     } catch (e) {
@@ -1734,11 +1754,11 @@ const backendPreset = async (opts = {}) => {
 const backendRestart = async (reason, opts = {}) => {
   const stored = await chrome.storage.local.get(["ig_backend_restarts"]).catch(() => ({}));
   let count = Number(stored.ig_backend_restarts) || 0;
-  if (count >= 10) {
-    pushLog("backend restart limit reached (10) — resetting the counter");
+  if (count >= 20) {
+    pushLog("backend restart limit reached (20) — resetting the counter");
     count = 0;
   }
-  pushLog("backend restart " + (count + 1) + "/10: " + (reason || "unknown error"));
+  pushLog("backend restart " + (count + 1) + "/20: " + (reason || "unknown error"));
   await backendForce(opts);
   await sleep(700);
   await chrome.storage.local.set({ ig_backend_restarts: count + 1 });
@@ -2430,11 +2450,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (!cfg.sessionId) throw new Error("No backend session");
         const started = Date.now();
         const flow = await backendClickMatching(
-          cfg, cfg.sessionId, /get\s+(?:email\s+)?code\s*$/i, "Get code", 45, 45000
+          cfg, cfg.sessionId, /get\s+(?:email\s+)?code\s*$/i, "Get code", 90, 90000
         );
         let code = backendFlowCode(flow, 6);
         if (!code) {
-          const left = Math.max(1000, 90000 - (Date.now() - started));
+          const left = Math.max(1000, 180000 - (Date.now() - started));
           code = await backendPollCode(cfg, cfg.sessionId, 6, left);
         }
         sendResponse(code ? { ok: true, code } : { ok: false, error: "No email code from the bot" });
@@ -2450,10 +2470,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       try {
         const cfg = await backendConfig();
         if (!cfg.sessionId) throw new Error("No backend session");
-        // Wait up to 90 seconds for the extra 2FA email code.
+        // Wait up to 180 seconds for the extra 2FA email code.
         const started = Date.now();
         const flow = await backendClickMatching(
-          cfg, cfg.sessionId, /get\s+extra\s+email\s+code/i, "Get extra email code", 45, 45000
+          cfg, cfg.sessionId, /get\s+extra\s+email\s+code/i, "Get extra email code", 90, 90000
         );
         const step = flow && flow.steps && flow.steps[0];
         if (!flow || (step && step.status === "skipped")) {
@@ -2462,7 +2482,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         let code = backendFlowCode(flow, 8);
         if (!code) {
-          const left = Math.max(1000, 90000 - (Date.now() - started));
+          const left = Math.max(1000, 180000 - (Date.now() - started));
           code = await backendPollCode(cfg, cfg.sessionId, 8, left);
         }
         sendResponse(code ? { ok: true, code } : { ok: false, error: "No extra email code from the bot" });

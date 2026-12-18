@@ -35,12 +35,12 @@ Accounts Center cookies/site storage, and clears all local task state. Render
 cache is kept. Every restart opens the signup page directly instead of reusing
 the old tab or stopping on the Instagram main page. If the bot does not return
 the signup code, the extension asks it again, resends the Instagram email after
-**40 seconds**, keeps the page open and finally offers manual code entry instead
-of restarting the account. Backend restarts retry up to three times, and a
-successful restart resets the restart budget, so a long AFK session does not
-stop at the old three-restart limit. Unknown bridge errors are retried up to
-three times with a fresh session, fresh cookies/site storage and new account
-details from the bot. If the bot replies **“⏳ You are making requests too often.
+**120 seconds**, keeps the page open and finally offers manual code entry for
+**10 minutes** instead of restarting the account. Backend restarts retry up to
+five times, and a successful restart resets the restart budget, so a long AFK
+session does not stop at the old limit. Unknown bridge errors are retried with
+a fresh session, fresh cookies/site storage and new account details from the
+bot. If the bot replies **“⏳ You are making requests too often.
 Please wait 7 sec.”**, the extension waits that long plus one second and retries
 the request instead of treating the message as a code or answer. Known problems
 keep their normal fallbacks (code resend, alternate buttons, 2FA fallback and the
@@ -128,10 +128,10 @@ terms, and the post-signup onboarding sheet.
   and in loop mode starts a new account automatically when the bot never sends the code.
 - If Instagram rejects the confirmation code (“The confirmation code you entered
   is invalid or has expired. Please make sure you entered your confirmation code
-  correctly.”), the extension clears the attempt and restarts the signup from
-  the first page while keeping the browser cookies. The 5-second page checker
-  also catches the message if it appears after the wizard’s normal wait. Every
-  other restart clears the cookies first.
+  correctly.”), the extension clears the Instagram cookies and site storage,
+  clears cached OTP codes, and restarts the signup from the first page with the
+  same mailbox. The 5-second page checker also catches the message if it appears
+  after the wizard’s normal wait. Every restart clears the cookies first.
 - “Confirm (that) you're human to use your profile” is treated as a restart
   wall, not a stop. Both the “that” and no-“that” wordings are matched. The
   5-second page checker also detects it as a backup and restarts the signup.
@@ -286,9 +286,12 @@ Popup → **Mail**, or the **Mail service** dropdown in the floating menu:
 
 The choice is stored in `ig_mail_provider`; the address and messages live in
 `ig_mail_box` / `ig_mail_inbox`. Auto-created addresses use an animal name plus
-three digits, for example `panda446@ovento.store`. A retry or backend restart
-reuses the existing mailbox instead of minting a new one. Instagram signup code
-screens with six single-digit boxes are filled one digit per box automatically.
+three digits, for example `panda446@ovento.store` or `bear319@uqu.me`. A retry or
+backend restart reuses the existing mailbox instead of minting a new one. If
+Instagram Temp Mail cannot mint an animal-name address, the extension falls back
+to mail.cx instead of accepting the site's `ig...` random address. Instagram
+signup code screens with six single-digit boxes are filled one digit per box
+automatically.
 
 ## Render backend preset
 

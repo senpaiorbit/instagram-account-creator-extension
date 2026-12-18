@@ -202,6 +202,7 @@
     instatempmail: { id: "instatempmail", short: "instatempmail", auto: true },
     tempmail: { id: "tempmail", short: "temp.tf", auto: true },
     mailtm: { id: "mailtm", short: "mail.tm", auto: true },
+    mailcx: { id: "mailcx", short: "mail.cx", auto: true },
     custom: { id: "custom", short: "custom", auto: false },
   };
 
@@ -1671,7 +1672,7 @@
       codeWaiter = finish;
       if (UI && UI.showCode) UI.showCode(email, kind);
       log("waiting for the " + kind + " code (type it in the menu)");
-      setTimeout(() => finish(""), 300000);
+      setTimeout(() => finish(""), 600000);
     });
 
   const RESEND_CODE_ACTIONS = [
@@ -1837,7 +1838,7 @@
     return await waitAndClickResendAction(20000);
   };
 
-  const CODE_WAIT_MS = 40000;
+  const CODE_WAIT_MS = 120000;
 
   const resendCode = async (tries = 2, force = false, stillNeeded = null) => {
     if (!force && Date.now() - lastResendAt < 10000) return false;
@@ -1868,7 +1869,7 @@
     }
 
     if (BACKEND.active && !BACKEND.mail) {
-      const rounds = 3;
+      const rounds = 5;
       for (let round = 0; round < rounds && !STATE.stop; round++) {
         UI && UI.codeStatus && UI.codeStatus(
           round === 0
@@ -1935,7 +1936,7 @@
 
       UI && UI.codeStatus && UI.codeStatus("Waiting for the code in " + Mail.label + "…");
       let code = await Mail.waitForCode({ since: 0, timeout: CODE_WAIT_MS });
-      for (let attempt = 0; !code && attempt < 2; attempt++) {
+      for (let attempt = 0; !code && attempt < 4; attempt++) {
         log("no code after 40s — clicking I didn't receive the code");
         const resendAt = Date.now();
         const resent = await resendCode(1, true);
@@ -1963,14 +1964,14 @@
     return await waitForManualCode(email, "email");
   };
 
-  /** How many signups to try before giving up (Settings → 5 by default). */
+  /** How many signups to try before giving up (Settings → 10 by default). */
   const maxCreateAttempts = async () => {
     try {
       const r = await chrome.storage.local.get(["ig_create_retries"]);
       const n = Number(r.ig_create_retries);
-      return Number.isFinite(n) && n >= 1 && n <= 20 ? Math.floor(n) : 5;
+      return Number.isFinite(n) && n >= 1 && n <= 20 ? Math.floor(n) : 10;
     } catch (e) {
-      return 5;
+      return 10;
     }
   };
 
@@ -2065,7 +2066,7 @@
       return "paused";
     }
 
-    const max = (await maxCreateAttempts()) || CREATE.maxAttempts || 5;
+    const max = (await maxCreateAttempts()) || CREATE.maxAttempts || 10;
     CREATE.maxAttempts = max;
     CREATE.attempts = (CREATE.attempts || 0) + 1;
 
@@ -2083,7 +2084,19 @@
     );
     await persistCreate({ active: true, running: true, attempts: CREATE.attempts });
 
-    const keepCookies = /confirmation code rejected|email code was not accepted/i.test(reason || "");
+    CREATE.code = "";
+    CREATE.codeTried = false;
+    USED_CODES.clear();
+    try { await chrome.storage.local.remove("ig_mail_inbox"); } catch (e) {}
+    CREATE.metaSubmitted = false;
+    CREATE.metaSubmittedAt = 0;
+    CREATE.errorSince = 0;
+    CREATE.agreed = false;
+    CREATE.postSignup = false;
+
+    // A rejected/expired confirmation code means the session and cookie are no
+    // longer trustworthy. Clear both instead of reusing the old Instagram state.
+    const keepCookies = false;
     if (BACKEND.active) {
       log("backend mode — force stop and request a new account" + (keepCookies ? " (cookies kept)" : ""));
       UI && UI.status(
@@ -2121,13 +2134,6 @@
       CREATE.email = fresh;
       try { await chrome.storage.local.set({ ig_signup_email: fresh }); } catch (e) {}
     }
-    CREATE.code = "";
-    CREATE.codeTried = false;
-    CREATE.metaSubmitted = false;
-    CREATE.metaSubmittedAt = 0;
-    CREATE.errorSince = 0;
-    CREATE.agreed = false;
-    CREATE.postSignup = false;
 
     await persistCreate({
       active: true,

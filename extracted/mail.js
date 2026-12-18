@@ -15,6 +15,25 @@
 
   const PROVIDER = "instatempmail";
   const POLL_MS = 4000;
+  const ANIMALS = [
+    "tiger", "lion", "panda", "koala", "otter", "wolf", "fox", "bear",
+    "eagle", "hawk", "raven", "lynx", "leopard", "jaguar", "cheetah",
+    "dolphin", "whale", "shark", "turtle", "rabbit", "deer", "moose",
+    "bison", "camel", "zebra", "giraffe", "hippo", "rhino", "monkey",
+    "parrot", "penguin", "owl", "swan", "crane", "heron", "falcon",
+  ];
+  const animalUser = () => {
+    const animal = ANIMALS[Math.floor(Math.random() * ANIMALS.length)];
+    return animal + String(100 + Math.floor(Math.random() * 900));
+  };
+  const setValue = (el, value) => {
+    try {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      setter.call(el, value);
+    } catch (e) { el.value = value; }
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  };
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -129,6 +148,24 @@
 
   const newAddress = async () => {
     const before = getEmail();
+    const userInput = document.querySelector('input[name="user"]');
+    const createBtn = document.getElementById("create");
+
+    // Prefer the site's custom-name form so the address is animal+NNN, not
+    // the site's own "ig..." random address.
+    if (userInput && createBtn) {
+      setValue(userInput, animalUser());
+      clickOnce(createBtn);
+      for (let i = 0; i < 20; i++) {
+        await sleep(700);
+        const now = getEmail();
+        if (now && now !== before) {
+          await sleep(1000);
+          return await scan({ open: false });
+        }
+      }
+    }
+
     const btn =
       document.getElementById("random") ||
       Array.from(document.querySelectorAll("input[type='submit'], button, a")).find((el) =>
