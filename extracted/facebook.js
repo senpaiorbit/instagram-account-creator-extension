@@ -756,7 +756,7 @@
   const usedCodes = new Set();
 
   const readCode = async (since) => {
-    const state = await bg("ig.mail.inbox.read");
+    const state = await bg("fb.mail.read");
     if (!state || state.ok === false) return "";
     const codes = (state.codes || []).filter((item) => item && item.code && !usedCodes.has(item.code));
     const fresh = codes.find((item) => !since || Number(item.at || 0) >= since);
@@ -776,7 +776,7 @@
   };
 
   const waitForEmailCode = async (since) => {
-    await bg("ig.mail.warm");
+    await bg("fb.mail.warm");
     for (let round = 1; round <= CODE_ROUNDS; round++) {
       progress("waiting for code", "Waiting for the Facebook email code (" + round + "/" + CODE_ROUNDS + ")");
       const deadline = Date.now() + CODE_WAIT_MS;

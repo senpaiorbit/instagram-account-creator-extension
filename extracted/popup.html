@@ -291,6 +291,11 @@
           <button class="btn btn-ghost btn-sm" id="suGenEmail" style="flex:0 0 auto" title="Get a fresh address">New</button>
         </div>
       </div>
+      <div class="field">
+        <label class="lbl" for="suMailProvider">Mail service</label>
+        <select id="suMailProvider"></select>
+        <div class="hint">Automatic inbox used for the Instagram signup code.</div>
+      </div>
       <div class="field" id="mobileField">
         <label class="lbl" for="suMobile">Mobile number (optional)</label>
         <input type="text" id="suMobile" inputmode="numeric" placeholder="22898671602" autocomplete="off">
@@ -400,6 +405,11 @@
         <label class="lbl">Bot</label>
         <input type="text" value="@EasyIncomeX0Bot" readonly>
       </div>
+      <div class="field">
+        <label class="lbl" for="fbMailProvider">Mail service</label>
+        <select id="fbMailProvider"></select>
+        <div class="hint">Facebook uses <b>mail.cx</b> by default. Choose another automatic inbox if needed.</div>
+      </div>
       <button class="btn btn-primary" id="fbRun">Start Facebook task</button>
       <div class="btn-row">
         <button class="btn btn-ghost btn-sm" id="fbTest">Test backend</button>
@@ -413,7 +423,7 @@
       <div class="card-head">
         <h2>Mail for Facebook</h2>
       </div>
-      <div class="hint">The Facebook flow creates a fresh address from the selected automatic provider. If the current provider is custom, it falls back to temp.tf.</div>
+      <div class="hint">The Facebook flow creates a fresh address from the mail service above. It uses <b>mail.cx</b> by default and falls back to another automatic provider if mail.cx fails.</div>
       <button class="btn btn-outline" id="fbMailOpen" style="margin-top:10px">Open mail settings</button>
     </div>
   </section>

@@ -599,6 +599,8 @@ async def main():
             check("2FA task selected", await popup.locator("#fbTask").input_value() == "twofa")
         check("cancel label", (await popup.locator("#backendCancel").inner_text()).strip() == "❌ Cancel")
         check("balance label", (await popup.locator("#backendBalance").inner_text()).strip() == "💰 Balance")
+        check("Facebook mail defaults to mail.cx", await popup.locator("#fbMailProvider").input_value() == "mailcx")
+        await popup.locator("#fbMailProvider").select_option("tempmail")
 
         fbpage = await ctx.new_page()
         await fbpage.goto("https://www.facebook.com/reg/")

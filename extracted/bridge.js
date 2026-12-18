@@ -313,7 +313,7 @@
       let res;
       try {
         res = await request(cfg, "/api/v1/session", {
-          method: "POST", flow: cfg.flow, type: "stop", timeout: 20000,
+          method: "POST", type: "stop", timeout: 20000,
         });
       } catch (e) {
         break;

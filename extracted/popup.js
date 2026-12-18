@@ -112,17 +112,34 @@ let mailState = { provider: "custom", auto: false, email: "", inbox: null };
 
 const providerInfo = (id) => mailProviders.find((p) => p.id === id) || { id, label: id, short: id, auto: false };
 
+const fillProviderSelect = (sel, autoOnly = false) => {
+  if (!sel || sel.options.length) return;
+  for (const p of mailProviders) {
+    if (autoOnly && !p.auto) continue;
+    const opt = document.createElement("option");
+    opt.value = p.id;
+    opt.textContent = p.label;
+    sel.appendChild(opt);
+  }
+};
+
+let fbMailProvider = "mailcx";
+
+const renderFbMail = () => {
+  const sel = $("fbMailProvider");
+  if (!sel) return;
+  fillProviderSelect(sel, true);
+  const allowed = mailProviders.filter((p) => p.auto).map((p) => p.id);
+  if (!allowed.includes(fbMailProvider)) fbMailProvider = "mailcx";
+  sel.value = fbMailProvider;
+};
+
 const renderMail = () => {
   const sel = $("mailProvider");
-  if (sel && !sel.options.length) {
-    for (const p of mailProviders) {
-      const opt = document.createElement("option");
-      opt.value = p.id;
-      opt.textContent = p.label;
-      sel.appendChild(opt);
-    }
-  }
+  fillProviderSelect(sel);
+  fillProviderSelect($("suMailProvider"));
   if (sel) sel.value = mailState.provider;
+  if ($("suMailProvider")) $("suMailProvider").value = mailState.provider;
 
   const info = providerInfo(mailState.provider);
   const badge = $("mailBadge");
@@ -179,6 +196,7 @@ const loadProviders = async () => {
     const r = await chrome.runtime.sendMessage({ action: "ig.mail.providers" });
     if (r && r.ok) mailProviders = r.providers || [];
   } catch (e) { /* worker asleep */ }
+  renderFbMail();
 };
 
 /* ---------------- credentials + 2FA ---------------- */
@@ -351,8 +369,7 @@ const injectContent = async (tabId) => {
 
 /* ---------------- mail actions ---------------- */
 
-$("mailProvider").addEventListener("change", async () => {
-  const provider = $("mailProvider").value;
+const setMailProvider = async (provider) => {
   await chrome.runtime.sendMessage({ action: "ig.mail.provider.set", provider }).catch(() => {});
   await refreshMail();
   const info = providerInfo(provider);
@@ -363,6 +380,16 @@ $("mailProvider").addEventListener("change", async () => {
     info.auto ? "ok" : "warn"
   );
   log("Mail service: " + info.short);
+};
+
+$("mailProvider").addEventListener("change", () => setMailProvider($("mailProvider").value));
+$("suMailProvider").addEventListener("change", () => setMailProvider($("suMailProvider").value));
+$("fbMailProvider").addEventListener("change", async () => {
+  fbMailProvider = $("fbMailProvider").value || "mailcx";
+  await chrome.storage.local.set({ [FB_KEYS.mail]: fbMailProvider });
+  const info = providerInfo(fbMailProvider);
+  setStatus("Facebook mail service: " + info.short + ".", "ok");
+  log("Facebook mail service: " + info.short);
 });
 
 $("mailNewBtn").addEventListener("click", async () => {
@@ -598,7 +625,7 @@ $("backendLoop").addEventListener("change", async () => {
 
 /* ---------------- Facebook task ---------------- */
 
-const FB_KEYS = { last: "fb_last", task: "fb_task_type" };
+const FB_KEYS = { last: "fb_last", task: "fb_task_type", mail: "fb_mail_provider" };
 
 const renderFb = (state) => {
   const badge = $("fbBadge");
@@ -659,8 +686,10 @@ const renderFbState = async (state) => {
 };
 
 const loadFb = async () => {
-  const stored = await chrome.storage.local.get([FB_KEYS.last, FB_KEYS.task]);
+  const stored = await chrome.storage.local.get([FB_KEYS.last, FB_KEYS.task, FB_KEYS.mail]);
   $("fbTask").value = stored[FB_KEYS.task] || "cookies";
+  fbMailProvider = stored[FB_KEYS.mail] || "mailcx";
+  renderFbMail();
   await renderFbState(stored[FB_KEYS.last] || null);
 };
 
@@ -677,7 +706,8 @@ $("fbRun").addEventListener("click", async () => {
   $("fbStatus").textContent = "Opening the bot task and creating the mailbox…";
   setStatus("Facebook task starting…", "info");
   const task = $("fbTask").value;
-  await chrome.storage.local.set({ [FB_KEYS.task]: task });
+  fbMailProvider = $("fbMailProvider").value || fbMailProvider || "mailcx";
+  await chrome.storage.local.set({ [FB_KEYS.task]: task, [FB_KEYS.mail]: fbMailProvider });
   const result = await chrome.runtime.sendMessage({ action: "fb.preset", task })
     .catch((error) => ({ ok: false, error: error.message }));
   renderFb(result);

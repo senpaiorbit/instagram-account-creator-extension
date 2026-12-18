@@ -602,8 +602,8 @@ const mailcxInbox = async (email) => {
 
 /* ---------------- unified inbox read ---------------- */
 
-const readInbox = async () => {
-  const provider = await getProviderId();
+const readInbox = async (providerOverride = "") => {
+  const provider = providerOverride || await getProviderId();
 
   if (provider === "custom") {
     const r = await chrome.storage.local.get([MK.inbox]);
@@ -1355,6 +1355,30 @@ const backendStopAllSessions = async (cfg) => {
   }
 };
 
+const backendStopStoredSession = async ({ sessionKey, cursorKey, user, flow }) => {
+  const stored = await chrome.storage.local.get([sessionKey]).catch(() => ({}));
+  const sessionId = String(stored[sessionKey] || "");
+  if (!sessionId) return null;
+  const cfg = await Bridge.config({ user, flow, sessionKey, cursorKey });
+  cfg.sessionId = sessionId;
+  try {
+    return await Bridge.stop(cfg);
+  } catch (e) {
+    return null;
+  }
+};
+
+const backendStopOtherFlow = async (flow) => {
+  if (flow === "IG") {
+    return backendStopStoredSession({
+      sessionKey: "fb_session", cursorKey: "fb_cursor", user: "fb-extension", flow: "FB",
+    });
+  }
+  return backendStopStoredSession({
+    sessionKey: "ig_backend_session", cursorKey: "ig_backend_cursor", user: "ig-extension", flow: "IG",
+  });
+};
+
 const backendForce = async (opts = {}) => {
   const cfg = await backendConfig();
   let reply = "";
@@ -1453,7 +1477,9 @@ const backendPresetOnce = async (restarts = 0) => {
   const cfg = await backendConfig();
   if (!cfg.key) throw new Error("Backend X-Key is not configured.");
   const stale = await backendStopAllSessions(cfg);
+  const other = await backendStopOtherFlow("IG");
   if (stale.length) pushLog("backend preset: stopped stale sessions " + stale.join(", "));
+  if (other) pushLog("backend preset: stopped the Facebook bridge session");
   cfg.sessionId = "";
   const sessionId = await Bridge.ensureSession(cfg);
   await Bridge.registerTemplates(cfg);
@@ -1520,6 +1546,7 @@ const backendPreset = async (opts = {}) => {
         const cfg = await backendConfig();
         if (cfg.sessionId) await backendCancelBotFlow(cfg, cfg.sessionId, 5000).catch(() => {});
         await backendStopAllSessions(cfg);
+        await backendStopOtherFlow("IG");
         await chrome.storage.local.remove(["ig_backend_session", "ig_backend_cursor"]).catch(() => {});
         await sleep(2000);
       } else if (!known) {
@@ -1611,7 +1638,7 @@ const FB_KEYS = [
 
 const fbConfig = async () => {
   const cfg = await Bridge.config({
-    user: "fb-extension",
+    user: BACKEND_CLIENT_ID,
     flow: "FB",
     sessionKey: "fb_session",
     cursorKey: "fb_cursor",
@@ -1691,19 +1718,20 @@ const fbFindAccount = async (cfg, sessionId, timeout) => {
   return null;
 };
 
+const FB_MAIL_KEY = "fb_mail_provider";
+
 const fbMailbox = async () => {
-  const preferred = await getProviderId();
-  const candidates = [preferred, "tempmail", "instatempmail", "mailcx"].filter(
+  const stored = await chrome.storage.local.get([FB_MAIL_KEY]).catch(() => ({}));
+  const chosen = MAIL_PROVIDERS[stored[FB_MAIL_KEY]] && MAIL_PROVIDERS[stored[FB_MAIL_KEY]].auto
+    ? stored[FB_MAIL_KEY] : "mailcx";
+  const candidates = [chosen, "mailcx", "tempmail", "instatempmail"].filter(
     (id, index, list) => MAIL_PROVIDERS[id] && MAIL_PROVIDERS[id].auto && list.indexOf(id) === index
   );
   let lastError = "";
   for (const provider of candidates) {
     try {
       const box = await createMailbox(provider);
-      if (box && box.email) {
-        if (provider !== preferred) await chrome.storage.local.set({ [MK.provider]: provider });
-        return box;
-      }
+      if (box && box.email) return box;
     } catch (e) {
       lastError = e.message || String(e);
       pushLog("fb mailbox " + provider + " failed: " + lastError);
@@ -1805,8 +1833,11 @@ const fbPresetOnce = async (opts = {}) => {
   if (!cfg.key) throw new Error("Backend X-Key is not configured.");
   if (cfg.sessionId) {
     await backendCancelBotFlow(cfg, cfg.sessionId, 5000);
-    await fbStopSession(cfg);
   }
+  const stale = await backendStopAllSessions(cfg);
+  const other = await backendStopOtherFlow("FB");
+  if (stale.length) pushLog("fb preset: stopped stale sessions " + stale.join(", "));
+  if (other) pushLog("fb preset: stopped the Instagram bridge session");
   await fbClearState();
   await fbClearSiteData();
 
@@ -1867,8 +1898,9 @@ const fbPreset = async (opts = {}) => {
       const cfg = await fbConfig();
       if (cfg.sessionId) {
         await backendCancelBotFlow(cfg, cfg.sessionId, 5000).catch(() => {});
-        await fbStopSession(cfg);
       }
+      await backendStopAllSessions(cfg);
+      await backendStopOtherFlow("FB");
       await fbClearState();
       await sleep(1000 * attempt);
     }
@@ -2386,6 +2418,37 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse(await readInbox());
       } catch (e) {
         sendResponse({ ok: false, error: e.message, codes: [] });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "fb.mail.read") {
+    (async () => {
+      try {
+        const stored = await chrome.storage.local.get([FB_MAIL_KEY]).catch(() => ({}));
+        const provider = MAIL_PROVIDERS[stored[FB_MAIL_KEY]] && MAIL_PROVIDERS[stored[FB_MAIL_KEY]].auto
+          ? stored[FB_MAIL_KEY] : "mailcx";
+        sendResponse(await readInbox(provider));
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message, codes: [] });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "fb.mail.warm") {
+    (async () => {
+      try {
+        const stored = await chrome.storage.local.get([FB_MAIL_KEY]).catch(() => ({}));
+        const provider = MAIL_PROVIDERS[stored[FB_MAIL_KEY]] && MAIL_PROVIDERS[stored[FB_MAIL_KEY]].auto
+          ? stored[FB_MAIL_KEY] : "mailcx";
+        if (provider === "instatempmail") {
+          try { await istPage(); } catch (e) { await ensureMailTab(); }
+        }
+        sendResponse({ ok: true });
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message });
       }
     })();
     return true;

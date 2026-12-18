@@ -243,6 +243,12 @@ page does not advance, the page checker retries the whole signup from `/reg`.
 
 ## Mail service
 
+The Create and Facebook panels each have a **Mail service** dropdown. The
+Facebook dropdown defaults to **mail.cx**; its choice is stored separately as
+`fb_mail_provider`, so changing the Instagram provider does not change the
+Facebook inbox. Facebook falls back to another automatic provider if mail.cx
+cannot create an inbox.
+
 Popup → **Mail**, or the **Mail service** dropdown in the floating menu:
 
 | Service | Address | Codes |
@@ -270,10 +276,10 @@ bridge at `https://telegram-userbot-bridge-dhcr.onrender.com`.
 - **2FA key** — prefilled with `rnd_XKCMd5WEk1pekpjGO1uvohiBOEpB`; sent as
   `/key <2fa key>` by the preset.
 
-Starting a preset now stops any stale active bridge sessions for this client
-before creating a new one. This clears the “Another session is awaiting a
-Telegram reply. Retry shortly.” lock, including after a previous run was
-interrupted.
+Starting a preset now stops stale active bridge sessions for this client,
+including the known session from the other flow (Facebook vs Instagram), before
+creating a new one. This clears the “Another session is awaiting a Telegram
+reply. Retry shortly.” lock, including after a previous run was interrupted.
 
 If the backend responds with a **Service Suspended** page, the Render service is
 offline. Restore or redeploy it, or enter its new URL in the popup. The extension
