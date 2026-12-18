@@ -962,6 +962,12 @@
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!message) return false;
+    if (message.action === "fbStop") {
+      running = false;
+      chrome.storage.local.set({ fb_task: { active: false, account: null, at: Date.now() } }).catch(() => {});
+      sendResponse({ ok: true });
+      return true;
+    }
     if (message.action === "fb2faSetup") {
       startTwoFa(message.account)
         .then(sendResponse)

@@ -1347,6 +1347,26 @@ const backendStopSession = async (cfg) => {
   }
 };
 
+const stopInstagramTab = async () => {
+  try {
+    const tabs = await chrome.tabs.query({ url: ["https://www.instagram.com/*", "https://instagram.com/*"] });
+    await Promise.all((tabs || []).map((tab) =>
+      chrome.tabs.sendMessage(tab.id, { action: "backendForceStop", keepCookies: true }).catch(() => {})
+    ));
+  } catch (e) {}
+};
+
+const stopFacebookTab = async () => {
+  try {
+    const tabs = await chrome.tabs.query({
+      url: ["https://www.facebook.com/*", "https://facebook.com/*", "https://m.facebook.com/*"],
+    });
+    await Promise.all((tabs || []).map((tab) =>
+      chrome.tabs.sendMessage(tab.id, { action: "fbStop" }).catch(() => {})
+    ));
+  } catch (e) {}
+};
+
 const backendStopAllSessions = async (cfg) => {
   try {
     const reset = await Bridge.resetAll(cfg);
@@ -1483,6 +1503,7 @@ const sendBackendCreate = async (tabId, account, restarts = 0) => {
 const backendPresetOnce = async (restarts = 0) => {
   const cfg = await backendConfig();
   if (!cfg.key) throw new Error("Backend X-Key is not configured.");
+  await stopFacebookTab();
   const stale = await backendStopAllSessions(cfg);
   const other = await backendStopOtherFlow("IG");
   if (stale.length) pushLog("backend preset: stopped stale sessions " + stale.join(", "));
@@ -1499,6 +1520,10 @@ const backendPresetOnce = async (restarts = 0) => {
     ig_backend_assist: false,
   });
   pushLog("backend preset: session " + sessionId);
+  // Always open the bot's main menu, even if an older saved template is used.
+  await Bridge.send(cfg, { msg: "/start", type: "text", wait: 15 }).catch((e) => {
+    pushLog("backend preset: /start failed: " + (e.message || e));
+  });
 
   const nav = await Bridge.runTemplate(cfg, "ig.nav", { twofa_key: cfg.twofa });
   await backendSetCursor((nav && nav.next_cursor) || 0, cfg.cursorKey);
@@ -1840,6 +1865,7 @@ const fbStopSession = async (cfg) => {
 const fbPresetOnce = async (opts = {}) => {
   const cfg = await fbConfig();
   if (!cfg.key) throw new Error("Backend X-Key is not configured.");
+  await stopInstagramTab();
   if (cfg.sessionId) {
     await backendCancelBotFlow(cfg, cfg.sessionId, 5000);
   }
@@ -1860,6 +1886,9 @@ const fbPresetOnce = async (opts = {}) => {
   await Bridge.registerTemplates(cfg);
   await chrome.storage.local.set({ fb_session: sessionId, fb_cursor: 0 });
   pushLog("fb preset: session " + sessionId + " (flow=FB, @" + FB_TARGET_BOT + ")");
+  await Bridge.send(cfg, { msg: "/start", type: "text", wait: 15 }).catch((e) => {
+    pushLog("fb preset: /start failed: " + (e.message || e));
+  });
 
   const nav = await Bridge.runTemplate(cfg, "fb.nav." + taskKind, { twofa_key: cfg.twofa });
   await backendSetCursor((nav && nav.next_cursor) || 0, cfg.cursorKey);
