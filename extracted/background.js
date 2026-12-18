@@ -2112,6 +2112,21 @@ const fbFinish = async ({ uid, cookie, account: suppliedAccount, twofaSecret }) 
   const task = storedTask.fb_task_type === "twofa" ? "twofa" : "cookies";
   let secret = String(twofaSecret || "");
 
+  if (FB_TARGET_BOT === "EARNOTPPANELBOT") {
+    const result = await fbSaveLast({
+      ok: true,
+      completed: true,
+      sessionId: cfg.sessionId,
+      status: "completed",
+      uid,
+      account,
+      message: "Facebook account created with the bot mobile number",
+      at: Date.now(),
+    });
+    await fbStopSession(cfg);
+    return result;
+  }
+
   if (task === "twofa") {
     await fbSaveLast({
       ok: true, started: true, completed: false, sessionId: cfg.sessionId,

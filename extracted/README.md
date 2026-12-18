@@ -254,7 +254,9 @@ without a proxy. If no working free proxy is available, the flow continues
 without one instead of stopping.
 
 The SMS code is read from the number bot automatically. The Facebook email
-mailbox flow is no longer used.
+mailbox flow is no longer used. The number bot has no Send UID/Ok, done task
+buttons, so after the account is created the extension saves the UID and cookie
+and stops the session.
 
 Popup → **Mail**, or the **Mail service** dropdown in the floating menu:
 
