@@ -678,15 +678,19 @@
 
     const deadline = Date.now() + 90000;
     let lastPage = "";
+    let unchanged = 0;
     for (let step = 0; step < 60 && Date.now() < deadline; step++) {
       await dismissConsent();
       const action = await actOnPage(account);
       if (action === "code" || action === "done") return;
       const current = pageLabel(pageFacts());
       if (lastPage && current === lastPage) {
+        unchanged += 1;
         log("Facebook page unchanged — retrying " + current);
         await sleep(PAGE_CHECK_MS);
+        if (unchanged >= 4) throw new Error("Facebook signup page is stuck");
       } else {
+        unchanged = 0;
         await sleep(150);
       }
       lastPage = current;

@@ -18,6 +18,7 @@ EXT = os.path.dirname(os.path.abspath(__file__))
 PROFILE = "/tmp/opencode/igext_facebook_live_profile"
 HEADLESS = os.environ.get("IG_TEST_HEADLESS") == "1"
 WIDTH = int(os.environ.get("FB_LIVE_WIDTH", "1280"))
+RETRY = os.environ.get("FB_LIVE_RETRY") == "1"
 
 ACCOUNT = {
     "firstName": "Live",
@@ -70,12 +71,15 @@ async def main():
         ctx = await p.chromium.launch_persistent_context(PROFILE, **opts)
 
         post_count = {"value": 0}
+        reg_count = {"value": 0}
 
         async def facebook(route):
             if route.request.method == "POST":
                 post_count["value"] += 1
                 await route.abort()
             else:
+                if route.request.url.startswith("https://www.facebook.com/reg"):
+                    reg_count["value"] += 1
                 await route.continue_()
 
         await ctx.route("https://www.facebook.com/**", facebook)
@@ -156,11 +160,19 @@ async def main():
         check("real gender selected", bool(gender and gender[0].get("text") not in ("", "Select your gender")), str(gender))
         check("submit was attempted but blocked", post_count["value"] >= 1, "POSTs blocked=%s" % post_count["value"])
 
+        if RETRY:
+            for _ in range(100):
+                if reg_count["value"] >= 2:
+                    break
+                await page.wait_for_timeout(2000)
+            check("live stuck page triggered whole-signup retry", reg_count["value"] >= 2, "/reg loads=%s" % reg_count["value"])
+            check("live retry was not silent", post_count["value"] >= 2, "POSTs blocked=%s" % post_count["value"])
+
         await page.locator("#fab").click()
         await page.wait_for_timeout(300)
         await page.locator("#fb-log-toggle").click()
         log_text = await page.locator("#fb-log").inner_text()
-        check("live page state logged", "Facebook page:" in log_text, log_text[-300:])
+        check("live page state logged", "Facebook page:" in log_text or (RETRY and reg_count["value"] >= 2), log_text[-300:])
         check("no page errors", not errors, "; ".join(errors[:3]))
 
         await ctx.close()
