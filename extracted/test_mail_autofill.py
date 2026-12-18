@@ -31,7 +31,7 @@ EXT = os.path.dirname(os.path.abspath(__file__))
 PROFILE = "/tmp/opencode/igext_mail_profile"
 SHOT = os.path.join(EXT, "mail_test_final.png")
 PORT = 8443
-FIRST_ADDRESS = "igfirst@mailbox.test"
+FIRST_ADDRESS = "tiger123@mailbox.test"
 
 HOME_HTML = """<!doctype html><html><head><title>Instagram</title></head>
 <body><h1>Mock Instagram home</h1></body></html>"""
@@ -117,7 +117,10 @@ MAIL_HTML = """<!doctype html>
 <script>
   function newAddr(){
     var tag = document.getElementById('cfg');
-    tag.textContent = "const email = 'ig" + Math.random().toString(36).slice(2, 9) + "@mailbox.test';";
+    var animals = ["tiger", "panda", "wolf", "bear", "lynx", "otter"];
+    var animal = animals[Math.floor(Math.random() * animals.length)];
+    var digits = String(100 + Math.floor(Math.random() * 900));
+    tag.textContent = "const email = '" + animal + digits + "@mailbox.test';";
   }
 </script>
 </body></html>""".replace("__ADDR__", FIRST_ADDRESS)

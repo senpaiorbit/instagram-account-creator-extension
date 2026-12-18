@@ -35,8 +35,9 @@ Accounts Center cookies/site storage, and clears all local task state. Render
 cache is kept. Every restart opens the signup page directly instead of reusing
 the old tab or stopping on the Instagram main page. If the bot does not return
 the signup code, the extension asks it again, resends the Instagram email after
-**120 seconds**, keeps the page open and finally offers manual code entry for
-**10 minutes** instead of restarting the account. Backend restarts retry up to
+**120 seconds**, keeps the page open and, for automatic inboxes, restarts the
+signup automatically instead of opening the manual code menu. Custom/manual
+mailboxes still get a **10-minute** manual-code window. Backend restarts retry up to
 five times, and a successful restart resets the restart budget, so a long AFK
 session does not stop at the old limit. Unknown bridge errors are retried with
 a fresh session, fresh cookies/site storage and new account details from the
@@ -291,7 +292,8 @@ backend restart reuses the existing mailbox instead of minting a new one. If
 Instagram Temp Mail cannot mint an animal-name address, the extension falls back
 to mail.cx instead of accepting the site's `ig...` random address. Instagram
 signup code screens with six single-digit boxes are filled one digit per box
-automatically.
+automatically. Automatic providers never pop the manual code menu; a missing
+code triggers an automatic restart with the same mailbox.
 
 ## Render backend preset
 

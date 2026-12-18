@@ -248,6 +248,7 @@
     async newBox() {
       const r = await bg("ig.mail.box.new");
       if (r && r.ok && r.email) {
+        if (r.provider) this.provider = r.provider;
         this.box = { email: r.email, provider: this.provider, password: r.password || "" };
         if (UI && UI.renderMail) UI.renderMail();
         log("new " + this.label + " address: " + r.email);
@@ -1937,7 +1938,7 @@
       UI && UI.codeStatus && UI.codeStatus("Waiting for the code in " + Mail.label + "…");
       let code = await Mail.waitForCode({ since: 0, timeout: CODE_WAIT_MS });
       for (let attempt = 0; !code && attempt < 4; attempt++) {
-        log("no code after 40s — clicking I didn't receive the code");
+        log("no code after " + Math.round(CODE_WAIT_MS / 1000) + "s — clicking I didn't receive the code");
         const resendAt = Date.now();
         const resent = await resendCode(1, true);
         if (resent) log("confirmation code resend requested");
@@ -1956,6 +1957,17 @@
         UI && UI.codeStatus && UI.codeStatus("Code received: " + code);
         return code;
       }
+
+      // Automatic inboxes stay AFK: do not pop the manual code menu. Clear the
+      // stale session and restart; the same mailbox is reused.
+      UI && UI.codeStatus && UI.codeStatus("No code arrived — restarting automatically…");
+      if (await backendLoopOn()) {
+        UI && UI.status("No email code — starting a new account automatically…", "warn");
+        if (await backendLoopNext()) throw new Error("OTP timeout restart in progress");
+      }
+      const restarted = await retryCreateWithNewMail("email code not received");
+      if (restarted === "navigating") throw new Error("OTP timeout restart in progress");
+      throw new Error("OTP timeout restart failed: " + restarted);
     } else {
       log("requesting a confirmation code resend");
       await resendCode();
@@ -2767,7 +2779,8 @@
       codeTried: !!st.codeTried,
       metaSubmitted: false,
       metaSubmittedAt: 0,
-      autoEmail: !!st.autoEmail,
+      autoEmail: !!st.autoEmail ||
+        (!st.useMobile && Mail.auto && (!st.email || st.email === Mail.email)),
       attempts: st.attempts || 0,
       agreed: !!st.agreed,
       postSignup: pending,
@@ -3709,7 +3722,7 @@
       CREATE.codeTried = false;
       CREATE.metaSubmitted = false;
       CREATE.metaSubmittedAt = 0;
-      CREATE.autoEmail = !CREATE.useMobile && Mail.auto && (!!r.ig_signup_auto || !CREATE.email);
+      CREATE.autoEmail = !CREATE.useMobile && Mail.auto;
       CREATE.attempts = 0;
       CREATE.agreed = false;
       CREATE.postSignup = false;
@@ -4110,7 +4123,7 @@
           username: CREATE.username,
           password: CREATE.password,
           codeTried: false,
-          autoEmail: false,
+          autoEmail: CREATE.autoEmail,
           agreed: false,
           postSignup: false,
           attempts: CREATE.attempts,
