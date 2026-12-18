@@ -14,6 +14,8 @@ LAYOUT = os.environ.get("FB_LAYOUT", "mobile")
 TASK = os.environ.get("FB_TASK", "cookies")
 STEPWISE = os.environ.get("FB_STEPWISE") == "1"
 MOBILE_STEP = os.environ.get("FB_MOBILE_STEP") == "1"
+DATE_INPUT = os.environ.get("FB_DATE_INPUT") == "1"
+ERROR_ONCE = os.environ.get("FB_ERROR_ONCE") == "1"
 PROFILE = "/tmp/igext_facebook_profile_" + LAYOUT + "_" + TASK
 BASE = "https://telegram-userbot-bridge-dhcr.onrender.com"
 UID = "61597462061692"
@@ -141,6 +143,8 @@ document.getElementById('submit').onclick = () => {{
   <div role="button" id="submit">Submit</div>
 </div>"""
 
+    birthday_value = "1994-05-12" if DATE_INPUT else "12/05/1994"
+    birthday_pattern = r"/^\d{4}-\d{2}-\d{2}$/" if DATE_INPUT else r"/^\d{2}\/\d{2}\/\d{4}$/"
     html = rf"""<!doctype html><html><head><title>Facebook</title></head><body>
 <div id="metaStart">
   <h1>Get started on Facebook with a Meta Account</h1>
@@ -152,7 +156,8 @@ document.getElementById('submit').onclick = () => {{
   <div role="button" id="nameNext">Next</div>
 </div>
 <div id="birthdayStep" style="display:none">
-  <input aria-label="Date of birth (DD/MM/YYYY)">
+  <input {'type="date" aria-label="Date of birth (0 years old)"' if DATE_INPUT else 'aria-label="Date of birth (DD/MM/YYYY)"'}>
+  <div id="birthdayError" style="display:none">Please enter a valid date of birth.</div>
   <div role="button" id="birthdayNext">Next</div>
 </div>
 <div id="genderStep" style="display:none">
@@ -182,11 +187,19 @@ document.getElementById('nameNext').onclick = () => {{
   document.getElementById('birthdayStep').style.display = 'block';
 }};
 document.getElementById('birthdayNext').onclick = () => {{
-  const birthday = document.querySelector('input[aria-label="Date of birth (DD/MM/YYYY)"]');
-  if (!birthday || !/^\d{{2}}\/\d{{2}}\/\d{{4}}$/.test(birthday.value)) {{
+  const birthday = document.querySelector('input[aria-label="Date of birth (0 years old)"], input[aria-label="Date of birth (DD/MM/YYYY)"]');
+  const birthdayOk = {birthday_pattern}.test(birthday ? birthday.value : '');
+  if (!birthday || !birthdayOk) {{
     window.__birthdayError = 'Enter a valid date of birth.';
     return;
   }}
+  if ({str(ERROR_ONCE).lower()} && !window.__birthdayErrorShown) {{
+    window.__birthdayErrorShown = true;
+    window.__birthdayError = 'Please enter a valid date of birth.';
+    document.getElementById('birthdayError').style.display = 'block';
+    return;
+  }}
+  document.getElementById('birthdayError').style.display = 'none';
   document.getElementById('birthdayStep').style.display = 'none';
   document.getElementById('genderStep').style.display = 'block';
 }};
@@ -202,7 +215,7 @@ const validateAccount = () => {{
   const values = Array.from(document.querySelectorAll('input')).map((input) => input.value).join(' ');
   if (!values.includes('Sophie') || !values.includes('Pereira') ||
       !values.includes('sophie.pereira@outlook.com') || !values.includes('rakib@18') ||
-      !values.includes('12/05/1994') || window.__gender !== 'Male') {{
+      !values.includes('{birthday_value}') || window.__gender !== 'Male') {{
     window.__submitError = {{ values, gender: window.__gender }};
     return false;
   }}
@@ -566,6 +579,8 @@ async def main():
             check("password Next fallback retried", await fbpage.evaluate("window.__passwordNextTried === true"))
         if MOBILE_STEP:
             check("mobile number step switched to email", await fbpage.evaluate("window.__switchedToEmail === true"))
+        if ERROR_ONCE:
+            check("validation error retried", await fbpage.evaluate("window.__birthdayErrorShown === true"))
 
         session_call = next((call for call in bridge.calls if call["url"].split("?")[0].endswith("/api/v1/sessions")), None)
         session_body = json.loads(session_call["body"]) if session_call and session_call["body"] else {}
@@ -598,9 +613,9 @@ async def main():
         check("floating Facebook log controls present", await fbpage.locator("#fb-log-toggle").count() == 1 and await fbpage.locator("#fb-log-refresh").count() == 1)
         await fbpage.locator("#fb-log-toggle").click()
         log_text = await fbpage.locator("#fb-log").inner_text()
-        check("floating Facebook log has step entries", "Facebook step" in log_text)
+        check("floating Facebook log has page entries", "Facebook page" in log_text)
         if STEPWISE:
-            check("fallback retry is logged", "did not advance after Next" in log_text)
+            check("fallback retry is logged", "page unchanged — retrying" in log_text)
 
         await cookie_task
         await ctx.close()

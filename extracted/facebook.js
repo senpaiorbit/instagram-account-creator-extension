@@ -177,35 +177,49 @@
     return true;
   };
 
+  const birthdayInput = () => $$("input").find((input) => visible(input) &&
+    /birthday|date of birth|mm\/dd\/yyyy|dd\/mm\/yyyy/i.test(
+      [input.getAttribute("aria-label"), input.name, input.placeholder, input.autocomplete]
+        .filter(Boolean).join(" ")
+    )) || null;
+
+  const dateInput = () => $$("input[type='date']").find(visible) || null;
+
+  const birthdaySelect = (label) => $$("select").find((select) => visible(select) &&
+    new RegExp(label, "i").test(
+      [select.name, select.id, select.getAttribute("aria-label")].filter(Boolean).join(" ")
+    )) || null;
+
   const fillBirthday = async (birthday) => {
-    const [year, month, day] = String(birthday || "1994-05-12").split("-");
-    const textInput = $$("input").find((input) => visible(input) &&
-      /birthday|date of birth|mm\/dd\/yyyy/i.test(
-        [input.getAttribute("aria-label"), input.name, input.placeholder, input.autocomplete]
-          .filter(Boolean).join(" ")
-      ));
+    const iso = String(birthday || "1994-05-12");
+    const [year, month, day] = iso.split("-");
+    const date = dateInput();
+    if (date) {
+      await setInput(date, iso);
+      return Boolean(date.value);
+    }
+    const textInput = birthdayInput();
     if (textInput) {
+      if (String(textInput.type || "").toLowerCase() === "date") {
+        await setInput(textInput, iso);
+        return Boolean(textInput.value);
+      }
       const hint = [
         textInput.getAttribute("aria-label"), textInput.name,
         textInput.placeholder, textInput.autocomplete,
       ].filter(Boolean).join(" ");
       const dayFirst = /dd\s*[\/.-]\s*mm/i.test(hint) || /day\s*[\/.-]\s*month/i.test(hint);
       await setInput(textInput, dayFirst ? `${day}/${month}/${year}` : `${month}/${day}/${year}`);
-      return true;
+      return Boolean(textInput.value);
     }
-    const monthSelect = $("select[name='birthday_month']");
-    const daySelect = $("select[name='birthday_day']");
-    const yearSelect = $("select[name='birthday_year']");
+    const monthSelect = $("select[name='birthday_month']") || birthdaySelect("month");
+    const daySelect = $("select[name='birthday_day']") || birthdaySelect("day");
+    const yearSelect = $("select[name='birthday_year']") || birthdaySelect("year");
     if (monthSelect && daySelect && yearSelect) {
       await setSelect(monthSelect, String(Number(month)));
       await setSelect(daySelect, String(Number(day)));
       await setSelect(yearSelect, String(Number(year)));
-      return true;
-    }
-    const dateInput = $("input[type='date']");
-    if (dateInput && visible(dateInput)) {
-      await setInput(dateInput, birthday);
-      return true;
+      return Boolean(monthSelect.value && daySelect.value && yearSelect.value);
     }
     const monthName = MONTH_NAMES[Number(month) - 1] || "May";
     const okMonth = await chooseCombobox(/select month|month/i, monthName);
@@ -404,19 +418,6 @@
 
   const visibleInputs = () => $$("input").filter(visible);
 
-  const stepSignature = () => {
-    const heading = textOf($("h1, h2, [role='heading']") || document.body).slice(0, 80);
-    const fields = visibleInputs().map((input) => [
-      input.name,
-      input.id,
-      input.type,
-      input.getAttribute("aria-label"),
-      input.placeholder,
-      input.autocomplete,
-    ].filter(Boolean).join(":")).join("|");
-    return [location.pathname, heading, fields].join("::");
-  };
-
   const switchToEmailSignup = async () => {
     if (!/what.s your mobile number|sign up with email address/i.test(pageText())) return false;
     const button = buttonByText(/^sign up with email address$/i);
@@ -428,14 +429,11 @@
   };
 
   const fillBirthdayIfVisible = async (account) => {
-    const textInput = $$("input").find((input) => visible(input) &&
-      /birthday|date of birth|mm\/dd\/yyyy|dd\/mm\/yyyy/i.test(
-        [input.getAttribute("aria-label"), input.name, input.placeholder, input.autocomplete]
-          .filter(Boolean).join(" ")
-      ));
-    if (textInput) return await fillBirthday(account.birthday);
+    if (birthdayInput()) return await fillBirthday(account.birthday);
+    if (dateInput() || birthdaySelect("month") || birthdaySelect("day") || birthdaySelect("year")) {
+      return await fillBirthday(account.birthday);
+    }
     if (comboboxByLabel(/select month|month/i)) return await fillBirthday(account.birthday);
-    if ($("select[name='birthday_month']") || $("input[type='date']")) return await fillBirthday(account.birthday);
     return false;
   };
 
@@ -495,56 +493,150 @@
     return checks.some(([element, value]) => element && visible(element) && String(element.value || "") !== String(value));
   };
 
+  const PAGE_CHECK_MS = 5000;
+
+  const mobileNumberInput = () =>
+    inputByLabel(/mobile number|phone number/i) || visibleNamed("input[type='tel']");
+
+  const hasBirthday = () =>
+    Boolean(birthdayInput() || dateInput() || birthdaySelect("month") ||
+      birthdaySelect("day") || birthdaySelect("year") || comboboxByLabel(/select month|month/i));
+
+  const hasGender = () =>
+    Boolean($$("[role='radio']").find((element) => visible(element) &&
+      /^(male|female)$/i.test(element.getAttribute("aria-label") || textOf(element))) ||
+      comboboxByLabel(/gender/i) || $("input[name='sex']") ||
+      buttonByText(/^(male|female|custom)$/i));
+
+  const startButton = () =>
+    buttonByText(/^get started\b/i) || buttonByText(/create new account/i);
+
+  const pageFacts = () => ({
+    code: Boolean(findCodeInput()),
+    error: errorText(),
+    mobile: Boolean(mobileNumberInput()) && !emailInput(),
+    first: Boolean(firstInput()),
+    last: Boolean(lastInput()),
+    birthday: hasBirthday(),
+    gender: hasGender(),
+    email: Boolean(emailInput()),
+    password: Boolean(passwordInput()),
+    next: Boolean(nextButton()),
+    start: Boolean(startButton()),
+  });
+
+  const pageHasFields = (state) =>
+    Boolean(state.first || state.last || state.birthday || state.gender ||
+      state.email || state.password);
+
+  const pageLabel = (state) => {
+    const parts = [];
+    if (state.code) parts.push("code");
+    if (state.error) parts.push("error");
+    if (state.mobile) parts.push("mobile number");
+    if (state.first || state.last) parts.push("name");
+    if (state.birthday) parts.push("birthday");
+    if (state.gender) parts.push("gender");
+    if (state.email) parts.push("email");
+    if (state.password) parts.push("password");
+    if (state.next) parts.push("next");
+    if (state.start) parts.push("start");
+    return parts.join(" + ") || "unknown";
+  };
+
+  const resetVisibleInputs = async () => {
+    for (const input of visibleInputs()) {
+      if (String(input.value || "") !== "") await setInput(input, "");
+    }
+  };
+
+  const handlePageError = async (account, text) => {
+    log("Facebook error page: " + text);
+    if (/email is already|suspended|disabled|confirm your identity/i.test(text)) {
+      throw new Error("Facebook rejected the signup: " + text);
+    }
+    if (/please enter a valid|invalid/i.test(text)) {
+      log("Facebook validation error — clearing and filling again");
+      await resetVisibleInputs();
+      await fillCurrentStep(account);
+      await sleep(500);
+      const next = nextButton();
+      if (next) {
+        log("Facebook validation error — clicking Next again");
+        await clickElement(next);
+        await sleep(1200);
+      }
+      return "retry";
+    }
+    const retry = buttonByText(/^(try again|retry|back|ok|continue)$/i);
+    if (retry) {
+      log("Facebook error page — clicking " + textOf(retry));
+      await clickElement(retry);
+      await sleep(1500);
+      return "retry";
+    }
+    return "wait";
+  };
+
+  const actOnPage = async (account) => {
+    const state = pageFacts();
+    log("Facebook page: " + pageLabel(state));
+
+    if (state.code) return "code";
+    if (state.error) return await handlePageError(account, state.error);
+    if (state.mobile) {
+      if (await switchToEmailSignup()) return "retry";
+    }
+    if (state.start) {
+      const button = startButton();
+      log("Facebook page: clicking " + textOf(button));
+      await clickElement(button);
+      await sleep(1500);
+      return "retry";
+    }
+
+    const filled = await fillCurrentStep(account);
+    if (filled) await sleep(500);
+
+    const next = nextButton();
+    if (next) {
+      if (hasEmptyKnownField(account)) {
+        log("Facebook page: visible fields still empty — filling again");
+        await fillCurrentStep(account);
+        await sleep(500);
+      }
+      log("Facebook page: clicking Next on " + pageLabel(pageFacts()));
+      await clickElement(next);
+      await sleep(1200);
+      return "retry";
+    }
+
+    if (!pageHasFields(state)) {
+      await sleep(PAGE_CHECK_MS);
+      const again = pageFacts();
+      if (!again.error && !again.code && !again.start && !pageHasFields(again)) return "done";
+    }
+    return "wait";
+  };
+
   const fillSignupForm = async (account) => {
     const firstName = await openSignupForm();
     if (!firstName) throw new Error("Facebook signup form did not appear");
 
     const deadline = Date.now() + 120000;
-    let lastSignature = "";
-    for (let step = 0; step < 30 && Date.now() < deadline; step++) {
+    let lastPage = "";
+    for (let step = 0; step < 60 && Date.now() < deadline; step++) {
       await dismissConsent();
-      if (findCodeInput()) return;
-      if (await switchToEmailSignup()) continue;
-
-      const before = stepSignature();
-      log("Facebook step " + (step + 1) + ": " + before.slice(0, 160));
-      const filled = await fillCurrentStep(account);
-      if (filled) await sleep(500);
-
-      const next = nextButton();
-      if (!next) {
-        if (!emailInput() && !passwordInput()) {
-          await sleep(2000);
-          if (!nextButton() && !emailInput() && !passwordInput()) return;
-        }
-        if (!filled && before === lastSignature) await sleep(1000);
-        lastSignature = before;
-        continue;
-      }
-      if (hasEmptyKnownField(account)) {
-        log("Facebook " + (step + 1) + ": visible fields still empty — filling again");
-        await fillCurrentStep(account);
-        await sleep(500);
-        continue;
-      }
-
-      await clickElement(next);
-      await sleep(1000);
-      const advanced = await waitFor(() => stepSignature() !== before, 5000);
-      if (advanced) {
-        lastSignature = before;
-        continue;
-      }
-
-      log("Facebook step did not advance after Next — retrying");
-      await fillCurrentStep(account);
-      await clickNext(1500);
-      const advancedAgain = await waitFor(() => stepSignature() !== before, 5000);
-      if (!advancedAgain) {
-        log("Facebook still on the same step after retry");
+      const action = await actOnPage(account);
+      if (action === "code" || action === "done") return;
+      const current = pageLabel(pageFacts());
+      if (lastPage && current === lastPage) {
+        log("Facebook page unchanged — retrying " + current);
+        await sleep(PAGE_CHECK_MS);
+      } else {
         await sleep(1000);
       }
-      lastSignature = before;
+      lastPage = current;
     }
 
     if (!findCodeInput() && !emailInput() && !passwordInput()) {
