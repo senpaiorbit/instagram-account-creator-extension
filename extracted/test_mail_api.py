@@ -203,6 +203,17 @@ class LivewireHandler(BaseHTTPRequestHandler):
             snap["data"]["emails"] = [[STATE["email"]], {"s": "arr"}]
             html = "<div class='nova-addr'>%s</div>" % STATE["email"]
             effects = {"html": html, "dispatches": []}
+        elif method == "__dispatch":
+            snap["data"]["initial"] = True
+            snap["data"]["messages"] = [[[
+                {
+                    "from": "Instagram",
+                    "subject": CODE + " is your Instagram code",
+                    "content": "<b>" + CODE + "</b> is your Instagram code",
+                    "date": "2026-01-01T00:00:00Z",
+                }
+            ], {"s": "arr"}], {"s": "arr"}]
+            effects = {"html": "", "dispatches": []}
         elif method == "fetchMessages":
             body = json.dumps({"message": "Server Error"}).encode()
             self.send_response(500)
@@ -365,7 +376,7 @@ async def main():
             await page.wait_for_timeout(500)
         check("code read through the API", code_value == CODE, code_value)
         check("manual code box never appeared", not code_box_seen)
-        check("fetchMessages was called", "fetchMessages" in STATE["calls"], str(STATE["calls"]))
+        check("fetchMessages was dispatched", "__dispatch" in STATE["calls"], str(STATE["calls"]))
 
         done = False
         for _ in range(90):

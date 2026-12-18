@@ -96,7 +96,7 @@ const stripHtml = (html) =>
 const extractCodes = (text) => {
   const out = [];
   const s = String(text || "");
-  const subject = s.match(/(\d{5,8})\s+is your\s+(?:facebook\s+)?(?:confirmation|verification|security|login)\s+code/i);
+  const subject = s.match(/(\d{5,8})\s+is your\s+(?:facebook\s+|instagram\s+)?(?:(?:confirmation|verification|security|login)\s+)?code/i);
   if (subject && !out.includes(subject[1])) out.push(subject[1]);
   const near = s.matchAll(/(?:code|confirmation|verification|verify|otp|2fa)[^0-9]{0,40}(\d{5,8})/gi);
   for (const m of near) if (!out.includes(m[1])) out.push(m[1]);
@@ -171,8 +171,13 @@ const istDecode = (s) =>
     .replace(/&amp;/g, "&");
 
 /** Livewire serialises arrays as [data, {s:"arr"}]; unwrap that. */
-const istUnwrap = (v) =>
-  Array.isArray(v) && v.length === 2 && v[1] && typeof v[1] === "object" && v[1].s ? v[0] : v;
+const istUnwrap = (v) => {
+  let out = v;
+  while (Array.isArray(out) && out.length === 2 && out[1] && typeof out[1] === "object" && out[1].s) {
+    out = out[0];
+  }
+  return out;
+};
 
 /** GET the inbox page: CSRF token + one snapshot per Livewire component. */
 const istPage = async () => {
@@ -250,9 +255,9 @@ const istMessages = (payload) => {
       for (const m of list) {
         if (!m || typeof m !== "object") continue;
         out.push({
-          from: String(m.from || m.sender || m.from_email || ""),
+          from: String(m.from || m.sender || m.from_email || m.sender_email || m.sender_name || ""),
           subject: String(m.subject || m.title || ""),
-          text: [m.subject, m.body, m.text, m.preview, m.snippet, stripHtml(m.html)]
+          text: [m.subject, m.body, m.text, m.preview, m.snippet, stripHtml(m.content || m.html)]
             .filter(Boolean)
             .join("\n"),
           at: Date.parse(m.date || m.created_at || m.received_at || "") || 0,
@@ -340,9 +345,11 @@ const istRead = async () => {
 
   let messages = [];
   try {
-    messages = istMessages(await istCall(page.token, app, {}, "fetchMessages", []));
+    // The inbox polls by dispatching its Livewire listener, not by calling a
+    // public fetchMessages() method. initial=true is what the site sends on refresh.
+    const payload = await istCall(page.token, app, { initial: true }, "__dispatch", ["fetchMessages", {}]);
+    messages = istMessages(payload);
   } catch (e) {
-    // The live component answers 500 for this method; the rendered page still has the rows.
     pushLog("instatempmail api: fetchMessages unavailable (" + e.message + "), reading the rendered page");
   }
   if (!messages.length) {
@@ -739,6 +746,32 @@ const BACKEND_CLIENT_ID = "ig-extension";
 
 
 
+const IG_BOT_KEY = "ig_bot";
+const IG_BOT_DEFAULT = "PayGoeasy_bot";
+const IG_BOTS = {
+  PayGoeasy_bot: {
+    label: "@PayGoeasy_bot — provides email",
+    cookieOnly: false,
+    autoMail: false,
+  },
+  Taskl1_bot: {
+    label: "@Taskl1_bot — cookies only",
+    cookieOnly: true,
+    autoMail: true,
+  },
+  taskazk_bot: {
+    label: "@taskazk_bot — cookies only",
+    cookieOnly: true,
+    autoMail: true,
+  },
+};
+
+const backendBot = async () => {
+  const r = await chrome.storage.local.get([IG_BOT_KEY]).catch(() => ({}));
+  const id = String(r[IG_BOT_KEY] || IG_BOT_DEFAULT).replace(/^@/, "");
+  return IG_BOTS[id] ? id : IG_BOT_DEFAULT;
+};
+
 const backendConfig = async () => Bridge.config({
   user: "ig-extension",
   flow: "IG",
@@ -1019,7 +1052,7 @@ const backendParseAccount = (text) => {
     return m ? String(m[1]).replace(/\s+/g, " ").trim() : "";
   };
   return {
-    fullName: pick(/First name:\s*([^\n]+)/i),
+    fullName: pick(/(?:First name|Full name):\s*([^\n]+)/i),
     username: pick(/Login:\s*([^\s\n]+)/i),
     password: pick(/Password:\s*([^\s\n]+)/i),
     email: pick(/Email:\s*([^\s\n]+)/i),
@@ -1036,7 +1069,7 @@ const backendAccountFromFlow = (flow) => {
   }
   for (const text of texts) {
     const account = backendParseAccount(text);
-    if (account.email && account.username) return account;
+    if (account.username && account.password) return account;
   }
   return null;
 };
@@ -1172,6 +1205,64 @@ const backendClickMatching = async (cfg, sessionId, re, fallback, wait, timeout)
   return await backendClickWhenReady(cfg, sessionId, label, wait, timeout);
 };
 
+const IG_COOKIE_ORDER = [
+  "datr", "ig_did", "ps_l", "ps_n", "mid", "csrftoken",
+  "ds_user_id", "sessionid", "wd", "rur",
+];
+
+const backendInstagramCookie = async () => {
+  const cookies = await chrome.cookies.getAll({ domain: ".instagram.com" }).catch(() => []);
+  const byName = new Map();
+  for (const cookie of cookies || []) {
+    if (!cookie || !cookie.name || cookie.value == null) continue;
+    const domain = String(cookie.domain || "");
+    if (!/^(\.)?(www\.)?instagram\.com$/.test(domain)) continue;
+    const prev = byName.get(cookie.name);
+    const better = !prev ||
+      (cookie.domain === ".instagram.com" && prev.domain !== ".instagram.com") ||
+      (cookie.domain === prev.domain &&
+        (cookie.expirationDate || 0) > (prev.expirationDate || 0));
+    if (better) byName.set(cookie.name, cookie);
+  }
+  const order = (name) => {
+    const i = IG_COOKIE_ORDER.indexOf(name);
+    return i === -1 ? IG_COOKIE_ORDER.length : i;
+  };
+  const list = [...byName.values()].sort(
+    (a, b) => order(a.name) - order(b.name) || a.name.localeCompare(b.name)
+  );
+  const text = list.map((c) => c.name + "=" + c.value).join("; ");
+  if (!/(^|;\s*)sessionid=/.test(text)) {
+    throw new Error("Instagram sessionid cookie is missing");
+  }
+  return text;
+};
+
+const backendSubmitCookie = async (cfg, sessionId, supplied) => {
+  const cookie = String(supplied || "").trim() || await backendInstagramCookie();
+  if (!cookie) throw new Error("Instagram cookie is empty");
+  if (!/(^|;\s*)sessionid=/.test(cookie)) {
+    throw new Error("Instagram cookie has no sessionid");
+  }
+  const reply = await backendCommand(cfg, sessionId, cookie, 60000);
+  const rejected = /please send|send the account|invalid|wrong|not valid|rejected|failed|error/i.test(reply || "");
+  return {
+    ok: !rejected,
+    confirmed: !rejected,
+    button: "Cookie sent",
+    reply: reply || "Cookie sent",
+    at: Date.now(),
+  };
+};
+
+const backendFinishTask = async (cfg, sessionId, opts = {}) => {
+  const bot = await backendBot();
+  if (opts.cookieOnly || IG_BOTS[bot].cookieOnly) {
+    return await backendSubmitCookie(cfg, sessionId, opts.cookie);
+  }
+  return await backendConfirmRegistration(cfg, sessionId);
+};
+
 const backendConfirmRegistration = async (cfg, sessionId) => {
   const found = await backendScanSession(
     cfg,
@@ -1235,7 +1326,7 @@ const backendFindAccount = async (cfg, sessionId, timeout) => {
   const data = await backendMessages(cfg, sessionId, 0).catch(() => null);
   for (const message of (data && data.messages) || []) {
     const account = backendParseAccount(message.text);
-    if (account.email && account.username) {
+    if (account.username && account.password) {
       await backendSetCursor((data && data.next_cursor) || 0, cfg.cursorKey);
       return account;
     }
@@ -1245,13 +1336,13 @@ const backendFindAccount = async (cfg, sessionId, timeout) => {
     sessionId,
     (all) => all.some((message) => {
       const account = backendParseAccount(message.text);
-      return account.email && account.username;
+      return account.username && account.password;
     }),
     timeout
   );
   for (const message of found.messages) {
     const account = backendParseAccount(message.text);
-    if (account.email && account.username) return account;
+    if (account.username && account.password) return account;
   }
   return null;
 };
@@ -1259,6 +1350,7 @@ const backendFindAccount = async (cfg, sessionId, timeout) => {
 const BACKEND_STATE_KEYS = [
   "ig_backend_session", "ig_backend_cursor", "ig_backend_assist", "ig_backend_account",
   "ig_backend_last", "ig_backend_probe", "ig_backend_restarts",
+  "ig_backend_mail", "ig_backend_cookie_only",
   "ig_create_state", "ig_signup_email", "ig_signup_mobile", "ig_signup_use_mobile",
   "ig_signup_name", "ig_signup_user", "ig_signup_pass", "ig_signup_auto",
   "ig_username", "ig_password",
@@ -1485,11 +1577,14 @@ const ensureInstagramTab = async () => {
   return tab;
 };
 
-const sendBackendCreate = async (tabId, account, restarts = 0) => {
+const sendBackendCreate = async (tabId, account, restarts = 0, opts = {}) => {
   let last = "";
   for (let i = 0; i < 80; i++) {
     try {
-      const response = await chrome.tabs.sendMessage(tabId, { action: "backendCreate", account, restarts });
+      const response = await chrome.tabs.sendMessage(tabId, {
+        action: "backendCreate", account, restarts,
+        mail: !!opts.mail, cookieOnly: !!opts.cookieOnly,
+      });
       if (response && response.ok) return response;
       last = (response && response.error) || "";
     } catch (e) {
@@ -1508,7 +1603,9 @@ const backendPresetOnce = async (restarts = 0) => {
   const other = await backendStopOtherFlow("IG");
   if (stale.length) pushLog("backend preset: stopped stale sessions " + stale.join(", "));
   if (other) pushLog("backend preset: stopped the Facebook bridge session");
-  const target = await Bridge.setTarget(cfg, "PayGoeasy_bot");
+  const bot = await backendBot();
+  const profile = IG_BOTS[bot];
+  const target = await Bridge.setTarget(cfg, bot);
   if (target.ok) pushLog("backend preset: target bot @" + target.target);
   cfg.sessionId = "";
   const sessionId = await Bridge.ensureSession(cfg);
@@ -1524,27 +1621,44 @@ const backendPresetOnce = async (restarts = 0) => {
   await Bridge.send(cfg, { msg: "/start", type: "text", wait: 15 }).catch((e) => {
     pushLog("backend preset: /start failed: " + (e.message || e));
   });
+  await Bridge.installTemplates(globalThis.BRIDGE_TEMPLATES || {}).catch(() => {});
 
-  const nav = await Bridge.runTemplate(cfg, "ig.nav", { twofa_key: cfg.twofa });
+  const nav = await Bridge.runTemplate(cfg, "ig.nav." + bot, { twofa_key: cfg.twofa });
   await backendSetCursor((nav && nav.next_cursor) || 0, cfg.cursorKey);
   const account = backendAccountFromFlow(nav) || await backendFindAccount(cfg, sessionId, 90000);
-  if (!account || !account.email || !account.username) {
-    throw new Error("Bot did not send account details (First name/Login/Password/Email)");
+  if (!account || !account.username || !account.password) {
+    throw new Error("Bot did not send account details (Name/Login/Password)");
+  }
+
+  if (profile.autoMail) {
+    await chrome.storage.local.set({ ig_mail_provider: "instatempmail" });
+    const box = await createMailbox("instatempmail");
+    account.email = box.email;
+    pushLog("backend preset: " + bot + " mailbox " + box.email);
+  }
+  if (!account.email) {
+    throw new Error("Bot did not send an email and no mailbox was created");
   }
 
   await chrome.storage.local.set({
     ig_backend_assist: true,
     ig_backend_account: account,
+    ig_backend_bot: bot,
+    ig_backend_mail: !!profile.autoMail,
+    ig_backend_cookie_only: !!profile.cookieOnly,
     ig_signup_email: account.email,
     ig_signup_name: account.fullName,
     ig_signup_user: account.username,
     ig_signup_pass: account.password,
-    ig_signup_auto: false,
+    ig_signup_auto: !!profile.autoMail,
   });
 
   const tab = await ensureInstagramTab();
   try {
-    await sendBackendCreate(tab.id, account, restarts);
+    await sendBackendCreate(tab.id, account, restarts, {
+      mail: profile.autoMail,
+      cookieOnly: profile.cookieOnly,
+    });
   } catch (e) {
     await chrome.storage.local.set({ ig_backend_assist: false });
     throw e;
@@ -2360,7 +2474,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       try {
         const cfg = await backendConfig();
         if (!cfg.sessionId) throw new Error("No backend session");
-        const result = await backendConfirmRegistration(cfg, cfg.sessionId);
+        const result = await backendFinishTask(cfg, cfg.sessionId, {
+          cookie: msg.cookie, cookieOnly: !!msg.cookieOnly,
+        });
         sendResponse(result);
       } catch (e) {
         sendResponse({ ok: false, error: e.message || String(e) });

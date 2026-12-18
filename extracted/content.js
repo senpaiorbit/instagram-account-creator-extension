@@ -36,6 +36,8 @@
     active: false,
     account: null,
     confirmed: false,
+    mail: false,
+    cookieOnly: false,
   };
 
   const K = {
@@ -1067,10 +1069,15 @@
     } catch (e) {}
   };
 
-  const confirmBackendTask = async () => {
+  const confirmBackendTask = async (cookie = "") => {
     if (!BACKEND.active) return false;
-    UI && UI.status("Waiting for the bot to confirm Account registered…", "warn");
-    const confirmed = await bg("ig.backend.confirm");
+    UI && UI.status(
+      BACKEND.mail
+        ? "Sending the full Instagram cookie to the bot…"
+        : "Waiting for the bot to confirm Account registered…",
+      "warn"
+    );
+    const confirmed = await bg("ig.backend.confirm", { cookie, cookieOnly: BACKEND.cookieOnly });
     BACKEND.confirmed = !!(confirmed && confirmed.ok && confirmed.confirmed !== false);
     if (BACKEND.confirmed) {
       log("backend task confirmed" + (confirmed.button ? " with " + confirmed.button : ""));
@@ -1277,7 +1284,7 @@
       const copied = await copyText(text);
       log("account cookie " + (copied ? "copied" : "ready but copy failed") +
         " (" + list.length + " cookies)");
-      return copied ? text : "";
+      return text;
     } catch (e) {
       log("cookie copy failed: " + (e.message || e));
       return "";
@@ -1819,7 +1826,7 @@
       return await waitForManualCode(CREATE.mobile, "mobile");
     }
 
-    if (BACKEND.active) {
+    if (BACKEND.active && !BACKEND.mail) {
       const rounds = 3;
       for (let round = 0; round < rounds && !STATE.stop; round++) {
         UI && UI.codeStatus && UI.codeStatus(
@@ -2617,18 +2624,19 @@
 
       await persistCreate({ active: false, running: false, done: true, paused: false, finishedAt: Date.now(), email: CREATE.email, username: CREATE.username, postSignup: true });
 
-      const twoFaPrompt =
+      const twoFaPrompt = !BACKEND.cookieOnly && (
         onAccountsCenter() ||
         onboarding ||
-        /set up extra protection|choose how to confirm|get your code from your authentication app|two-factor authentication/i.test(pageText());
+        /set up extra protection|choose how to confirm|get your code from your authentication app|two-factor authentication/i.test(pageText())
+      );
       const twoFaDone = twoFaPrompt ? await runTwoFaSetup() : false;
       if (twoFaDone === "navigating") return;
 
       let confirmed = !!BACKEND.confirmed;
       if (!twoFaDone) {
         await persistCreate({ postSignup: false });
-        if (!twoFaPrompt) confirmed = await confirmBackendTask();
         const cookie = await copyAccountCookies();
+        if (!twoFaPrompt) confirmed = await confirmBackendTask(cookie);
         log("account created: " + (CREATE.username || CREATE.email));
         UI && UI.status(
           "✅ Account created: " + (CREATE.username || CREATE.email) +
@@ -3276,6 +3284,11 @@
           <button class="minibtn" id="backend-cancel" type="button">❌ Cancel</button>
           <button class="minibtn danger" id="backend-force" type="button">Force stop</button>
         </div>
+        <select class="sel" id="backend-bot" aria-label="Instagram task bot">
+          <option value="PayGoeasy_bot">@PayGoeasy_bot — provides email</option>
+          <option value="Taskl1_bot">@Taskl1_bot — cookies only</option>
+          <option value="taskazk_bot">@taskazk_bot — cookies only</option>
+        </select>
         <div class="mailhint" id="backend-probe">bot: —</div>
         <label class="mailhint" style="display:flex;gap:7px;align-items:center;cursor:pointer">
           <input type="checkbox" id="backend-loop" checked> Loop: start another account after each one
@@ -3468,8 +3481,12 @@
       const probeEl = byId("backend-probe");
       let r = {};
       try {
-        r = await chrome.storage.local.get(["ig_backend_key", "ig_backend_last", "ig_backend_probe", "ig_backend_loop"]);
+        r = await chrome.storage.local.get([
+          "ig_backend_key", "ig_backend_last", "ig_backend_probe", "ig_backend_loop", "ig_bot",
+        ]);
       } catch (e) {}
+      const botSelect = byId("backend-bot");
+      if (botSelect) botSelect.value = r.ig_bot || "PayGoeasy_bot";
       const loop = byId("backend-loop");
       if (loop) loop.checked = r.ig_backend_loop !== false;
       const probe = r.ig_backend_probe || null;
@@ -3701,6 +3718,14 @@
       }
     });
 
+    const botBox = byId("backend-bot");
+    if (botBox) {
+      botBox.addEventListener("change", async () => {
+        try { await chrome.storage.local.set({ ig_bot: botBox.value }); } catch (e) {}
+        toast("Instagram bot: @" + botBox.value, "warn");
+      });
+    }
+
     const loopBox = byId("backend-loop");
     if (loopBox) {
       loopBox.addEventListener("change", async () => {
@@ -3713,7 +3738,7 @@
 
     try {
       chrome.storage.onChanged.addListener((changes, area) => {
-        if (area === "local" && (changes.ig_backend_last || changes.ig_backend_probe || changes.ig_backend_loop)) {
+        if (area === "local" && (changes.ig_backend_last || changes.ig_backend_probe || changes.ig_backend_loop || changes.ig_bot)) {
           renderBackend();
         }
         if (area === "local" && changes.ig_desktop_mode) renderDesktopMode();
@@ -3982,6 +4007,8 @@
         BACKEND.active = true;
         BACKEND.account = account;
         BACKEND.confirmed = false;
+        BACKEND.mail = !!msg.mail;
+        BACKEND.cookieOnly = !!msg.cookieOnly;
         STATE.stop = false;
         CREATE.email = String(account.email || "").trim();
         CREATE.mobile = "";
@@ -3991,7 +4018,7 @@
         CREATE.fullName = String(account.fullName || "Alex Morgan").trim();
         CREATE.username = String(account.username || "").trim();
         CREATE.password = String(account.password || "").trim() || randomPassword();
-        CREATE.autoEmail = false;
+        CREATE.autoEmail = !!msg.mail;
         CREATE.code = "";
         CREATE.codeTried = false;
         CREATE.metaSubmitted = false;
@@ -4014,9 +4041,11 @@
           ig_signup_name: CREATE.fullName,
           ig_signup_user: CREATE.username,
           ig_signup_pass: CREATE.password,
-          ig_signup_auto: false,
+          ig_signup_auto: !!msg.mail,
           ig_backend_assist: true,
           ig_backend_account: account,
+          ig_backend_mail: !!msg.mail,
+          ig_backend_cookie_only: !!msg.cookieOnly,
         });
         await persistCreate({
           active: true,
@@ -4147,9 +4176,13 @@
   const boot = async () => {
     try { await Mail.init(); await TwoFA.init(); } catch (e) {}
     try {
-      const b = await chrome.storage.local.get(["ig_backend_assist", "ig_backend_account"]);
+      const b = await chrome.storage.local.get([
+        "ig_backend_assist", "ig_backend_account", "ig_backend_mail", "ig_backend_cookie_only",
+      ]);
       BACKEND.active = !!b.ig_backend_assist;
       BACKEND.account = b.ig_backend_account || null;
+      BACKEND.mail = !!b.ig_backend_mail;
+      BACKEND.cookieOnly = !!b.ig_backend_cookie_only;
     } catch (e) {}
     buildMenu();
     try { await loadAccountIdentity(); } catch (e) {}

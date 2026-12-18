@@ -165,8 +165,9 @@ turns it **on again** with a fresh key:
 5. Copy the key in four-character groups, e.g. `EHFT AKEF F5OO 5FR2`.
 6. Enter the generated 6- or 8-digit code and confirm **Your two-factor
    authentication has been set up**.
-7. Click the bot's **✅ Account registered** button, wait for the report, copy the
-   Instagram cookie to the clipboard, then start the next account when **Loop** is on.
+7. For `@PayGoeasy_bot`, click **✅ Account registered** and wait for the report.
+   For `@Taskl1_bot` and `@taskazk_bot`, the extension sends the complete cookie
+   automatically. Then start the next account when **Loop** is on.
 
 The post-signup “Set up extra protection” wizard uses the same steps. Accounts
 Center may ask for an email code before changing 2FA. In backend mode the
@@ -262,6 +263,17 @@ created, the extension switches back to **@EasyIncomeX0Bot** to send the UID,
 cookie and finish the task. If that old task session has expired, the created
 account is still saved.
 
+### Instagram cookie format
+
+Cookie-only Instagram bots receive one complete `name=value; ...` header. It
+includes `datr`, `ig_did`, `mid`, `csrftoken`, `ds_user_id`, `sessionid`, `rur`,
+`wd`, and every other `.instagram.com` cookie. `sessionid` is required; the
+extension refuses to submit a cookie without it. Example shape:
+
+```text
+datr=2voja3oMhAvcsEPRVukTikK4; ig_did=054B767D-4171-4A05-8FA0-60D6B83C001A; mid=ayP62gABAAGBeDen6caNo00tXmGE; csrftoken=spo9y8WbwRhJvrGI9uxm8vnYFrMpZ0iQ; ds_user_id=25226133198; sessionid=...; rur=KND%2C25226133198%2C1798729801%3A01ff8f1d7088c7b0c5a208028073546c8e3a1f4e2d7e2fb04cdf96acdd826f7491061b5f; wd=360x624
+```
+
 Popup → **Mail**, or the **Mail service** dropdown in the floating menu:
 
 | Service | Address | Codes |
@@ -281,10 +293,14 @@ The Create tab and the floating menu include a one-click preset for the Render
 bridge at `https://telegram-userbot-bridge-dhcr.onrender.com`.
 
 - **Backend URL** — prefilled with the bridge URL.
-- **Flow selector** — Instagram sessions use `?flow=IG` and target
-  `@PayGoeasy_bot`; Facebook sessions use `?flow=FB` and target
-  `@EARNOTPPANELBOT`. Both use the same backend URL, X-Key, and 2FA key.
-  Both flows send `/start` before opening the bot menu.
+- **Flow selector** — Instagram sessions use `?flow=IG`; Facebook sessions use
+  `?flow=FB` and target `@EARNOTPPANELBOT`. Both use the same backend URL, X-Key,
+  and 2FA key. Both flows send `/start` before opening the bot menu.
+- **Instagram task bot** — choose `@PayGoeasy_bot`, `@Taskl1_bot`, or
+  `@taskazk_bot`. `@PayGoeasy_bot` supplies the email and keeps the original
+  behavior. `@Taskl1_bot` and `@taskazk_bot` are cookie-only: their account
+  details contain no email, so the extension creates an Instagram Temp Mail
+  address automatically and reads the signup code from it.
 - **X-Key** — built into this personal build. Leave the field blank to use it;
   typing a value overrides it. The `rnd_…` value is the backend's default
   **2FA key** (`DEFAULT_TWOFA_KEY`), not the API auth key.
@@ -294,7 +310,7 @@ bridge at `https://telegram-userbot-bridge-dhcr.onrender.com`.
 Starting a preset first calls the bridge's `/api/v1/reset` endpoint, which stops
 every active session, including stale Telegram control sessions. It then stops
 the known session from the other flow (Facebook vs Instagram) and switches the
-target bot: `@PayGoeasy_bot` for Instagram and `@EARNOTPPANELBOT` for Facebook.
+target bot to the selected Instagram bot or `@EARNOTPPANELBOT` for Facebook.
 This clears the “Another session is awaiting a Telegram reply. Retry shortly.”
 lock even when the lock came from a Telegram control session.
 

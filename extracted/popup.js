@@ -8,6 +8,7 @@ const K = {
   backendUrl: "ig_backend_url",
   backendKey: "ig_backend_key",
   backendTwofa: "ig_backend_twofa",
+  backendBot: "ig_bot",
   backendSession: "ig_backend_session",
   backendLast: "ig_backend_last",
 };
@@ -504,7 +505,8 @@ const renderProbe = (probe) => {
 
 const loadBackend = async () => {
   const r = await chrome.storage.local.get([
-    K.backendUrl, K.backendKey, K.backendTwofa, K.backendLast, "ig_backend_probe", "ig_backend_loop",
+    K.backendUrl, K.backendKey, K.backendTwofa, K.backendBot, K.backendLast,
+    "ig_backend_probe", "ig_backend_loop",
   ]);
   const storedTwofa = String(r[K.backendTwofa] || "").trim();
   $("backendUrl").value = r[K.backendUrl] || BACKEND_DEFAULT_URL;
@@ -512,6 +514,7 @@ const loadBackend = async () => {
   $("backendTwofa").value = !storedTwofa || storedTwofa === BACKEND_LEGACY_TWOFA
     ? BACKEND_DEFAULT_TWOFA
     : storedTwofa;
+  $("backendBot").value = r[K.backendBot] || "PayGoeasy_bot";
   $("backendLoop").checked = r.ig_backend_loop !== false;
   renderBackend(r[K.backendLast] || null);
   renderProbe(r.ig_backend_probe || null);
@@ -522,6 +525,7 @@ const saveBackend = async () => {
     [K.backendUrl]: $("backendUrl").value.trim().replace(/\/+$/, ""),
     [K.backendKey]: $("backendKey").value.trim(),
     [K.backendTwofa]: $("backendTwofa").value.trim(),
+    [K.backendBot]: $("backendBot").value,
   });
 };
 
@@ -616,7 +620,7 @@ $("backendStop").addEventListener("click", async () => {
   }
 });
 
-for (const id of ["backendUrl", "backendKey", "backendTwofa"]) {
+for (const id of ["backendUrl", "backendKey", "backendTwofa", "backendBot"]) {
   $(id).addEventListener("change", saveBackend);
 }
 
