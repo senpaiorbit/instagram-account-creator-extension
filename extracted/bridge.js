@@ -371,6 +371,12 @@
     if (Array.isArray(nav) && !nav.some((step) => step && step.action === "send" && step.text === "/start")) {
       merged["ig.nav"] = [{ action: "send", text: "/start", wait_seconds: 15 }, ...nav];
     }
+    for (const key of ["fb.nav.cookies", "fb.nav.twofa"]) {
+      const flow = merged[key];
+      if (Array.isArray(flow) && !flow.some((step) => /get number/i.test(String(step && (step.label || step.text) || "")))) {
+        merged[key] = defaults[key] || [{ action: "click", label: "GET NUMBER", wait_seconds: 12, optional: true }];
+      }
+    }
     await storageSet({ [TEMPLATE_KEY]: merged });
     return merged;
   };

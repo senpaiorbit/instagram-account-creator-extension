@@ -1504,6 +1504,7 @@ const backendPresetOnce = async (restarts = 0) => {
   const cfg = await backendConfig();
   if (!cfg.key) throw new Error("Backend X-Key is not configured.");
   await stopFacebookTab();
+  await fbProxyClear();
   const stale = await backendStopAllSessions(cfg);
   const other = await backendStopOtherFlow("IG");
   if (stale.length) pushLog("backend preset: stopped stale sessions " + stale.join(", "));
@@ -1655,20 +1656,91 @@ const backendStop = async () => {
 };
 
 /* ------------------------------------------------------------------ *
- *  Facebook task flow (EasyIncomeX0Bot)
+ *  Facebook task flow (EARNOTPPANELBOT)
  * ------------------------------------------------------------------ */
 
-const FB_TARGET_BOT = "EasyIncomeX0Bot";
+const FB_TARGET_BOT = "EARNOTPPANELBOT";
+const FB_NUMBER_COUNTRY = "United V1";
+const FB_COUNTRY_CODES = {
+  Bangladesh: "bd", Guinea: "gn", Italy: "it", United: "gb", Germany: "de",
+};
 const FB_SIGNUP_URL = "https://www.facebook.com/reg/";
 const FB_TWOFA_URL = "https://www.facebook.com/security/2fac/setup/intro/";
 const FB_TASK_LABELS = {
-  cookies: "0 fnd cookies | 4.50 ৳",
-  twofa: "0 fnd 2fa+cookies | 5.50 ৳",
+  cookies: "Facebook mobile number",
+  twofa: "Facebook mobile number + 2FA",
 };
 const FB_KEYS = [
   "fb_session", "fb_cursor", "fb_account", "fb_last", "fb_mail",
   "fb_uid", "fb_cookie", "fb_started_at", "fb_2fa_secret", "fb_2fa",
 ];
+
+const fbCountryCode = (label) => {
+  const name = String(label || "").match(/^[A-Za-z]+/);
+  return (name && FB_COUNTRY_CODES[name[0]]) || "gb";
+};
+
+const fbProxyClear = async () => {
+  try { await chrome.proxy.settings.clear({ scope: "regular" }); } catch (e) {}
+};
+
+const fbProxyText = async (url) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(url, { cache: "no-store", signal: controller.signal });
+    return res.ok ? await res.text() : "";
+  } catch (e) {
+    return "";
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const fbSetProxy = async (countryCode) => {
+  const code = String(countryCode || "gb").toLowerCase();
+  const sources = [
+    "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&country=" + code + "&protocol=http&proxy_format=ipport&format=text",
+    "https://api.proxyscrape.com/v2/?request=displayproxies&protocol=http&timeout=10000&country=" + code + "&ssl=all&anonymity=all",
+  ];
+  const seen = new Set();
+  let tried = 0;
+  for (const source of sources) {
+    const text = await fbProxyText(source);
+    for (const line of text.split(/\r?\n/)) {
+      if (tried >= 6) break;
+      const match = line.trim().match(/^(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})$/);
+      if (!match || seen.has(line.trim())) continue;
+      seen.add(line.trim());
+      tried += 1;
+      const host = match[1];
+      const port = Number(match[2]);
+      try {
+        await chrome.proxy.settings.set({
+          value: {
+            mode: "fixed_servers",
+            rules: { singleProxy: { scheme: "http", host, port }, bypassList: ["<local>"] },
+          },
+          scope: "regular",
+        });
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        const probe = await fetch("https://www.facebook.com/", {
+          method: "HEAD", cache: "no-store", signal: controller.signal,
+        }).catch(() => null);
+        clearTimeout(timer);
+        if (probe && probe.status < 500) {
+          pushLog("fb proxy: " + host + ":" + port + " (" + code + ")");
+          return { host, port, countryCode: code };
+        }
+      } catch (e) {}
+      await fbProxyClear();
+    }
+  }
+  await fbProxyClear();
+  pushLog("fb proxy: no working " + code + " proxy — continuing without proxy");
+  return null;
+};
 
 const fbConfig = async () => {
   const cfg = await Bridge.config({
@@ -1750,6 +1822,65 @@ const fbFindAccount = async (cfg, sessionId, timeout) => {
     if (account.firstName && account.password) return account;
   }
   return null;
+};
+
+const fbRandomPassword = () =>
+  "Fb" + Math.random().toString(36).slice(2, 10) + "Aa1!";
+
+const fbNumberLabel = async (cfg) => {
+  const stored = await chrome.storage.local.get(["fb_number_country"]).catch(() => ({}));
+  return stored.fb_number_country || FB_NUMBER_COUNTRY;
+};
+
+const fbGetNumber = async (cfg, sessionId, taskKind) => {
+  cfg.sessionId = sessionId;
+  await Bridge.click(cfg, "GET NUMBER", 12, true);
+  const country = await fbNumberLabel(cfg);
+  let batch = await Bridge.messages(cfg).catch(() => ({ messages: [] }));
+  let label = Bridge.findButton(batch.messages, new RegExp("^" + country.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"));
+  if (!label) label = Bridge.findButton(batch.messages, /^United\b/i);
+  if (!label) label = Bridge.findButton(batch.messages, /^Italy\b/i);
+  if (!label) throw new Error("The number bot did not show a country");
+  await Bridge.click(cfg, label, 12, true);
+
+  batch = await Bridge.messages(cfg).catch(() => ({ messages: [] }));
+  const phoneLabel = Bridge.findButton(batch.messages, /^\+\d{6,15}\b/);
+  if (!phoneLabel) throw new Error("The number bot did not send a phone number");
+  await Bridge.send(cfg, { msg: phoneLabel, type: "button", wait: 8 }).catch(() => {});
+  return {
+    phone: phoneLabel.replace(/\D/g, ""),
+    country: label,
+    countryCode: fbCountryCode(label),
+  };
+};
+
+const fbSmsCode = async (cfg, sessionId, timeout) => {
+  const found = await backendPollMessages(
+    cfg,
+    sessionId,
+    (all) => {
+      for (const message of all.slice().reverse()) {
+        if (message.direction !== "in") continue;
+        const text = String(message.text || "").trim();
+        const bare = text.match(/^\d{4,8}$/);
+        if (bare) return bare[0];
+        if (/code|otp|verification|sms/i.test(text)) {
+          const code = backendCode(text, 6) || backendCode(text, 5) || backendCode(text, 4);
+          if (code) return code;
+        }
+        for (const row of message.buttons || []) {
+          for (const button of (Array.isArray(row) ? row : [row])) {
+            const label = String((button && (button.text || button.label)) || button || "").trim();
+            const hit = label.match(/^\d{4,8}$/);
+            if (hit) return hit[0];
+          }
+        }
+      }
+      return null;
+    },
+    timeout
+  );
+  return found.hit || "";
 };
 
 const FB_MAIL_KEY = "fb_mail_provider";
@@ -1890,29 +2021,32 @@ const fbPresetOnce = async (opts = {}) => {
     pushLog("fb preset: /start failed: " + (e.message || e));
   });
 
-  const nav = await Bridge.runTemplate(cfg, "fb.nav." + taskKind, { twofa_key: cfg.twofa });
-  await backendSetCursor((nav && nav.next_cursor) || 0, cfg.cursorKey);
-  const details = fbAccountFromFlow(nav) || await fbFindAccount(cfg, sessionId, 60000);
-  if (!details || !details.firstName || !details.password) {
-    throw new Error("Bot did not send Facebook account details (First name/Last name/Password)");
-  }
-
-  const box = await fbMailbox();
+  const number = await fbGetNumber(cfg, sessionId, taskKind);
   const account = {
-    firstName: details.firstName,
-    lastName: details.lastName || "Smith",
-    password: details.password,
-    email: box.email,
+    firstName: "Sophie",
+    lastName: "Pereira",
+    password: fbRandomPassword(),
+    phone: number.phone,
+    country: number.country,
+    countryCode: number.countryCode,
     birthday: "1993-05-15",
     gender: "2",
   };
   await chrome.storage.local.set({
     fb_account: account,
-    fb_mail: box.email,
+    fb_number: number.phone,
+    fb_number_country: number.country,
     fb_started_at: Date.now(),
   });
+  const proxy = await fbSetProxy(number.countryCode);
+  if (proxy) pushLog("fb preset: using " + number.countryCode + " proxy for the first step");
+  setTimeout(() => { fbProxyClear().catch(() => {}); }, 90000);
 
   const tab = await ensureFacebookTab();
+  if (proxy) {
+    await chrome.tabs.reload(tab.id).catch(() => {});
+    await sleep(1500);
+  }
   await sendFacebookCreate(tab.id, account);
   return fbSaveLast({
     ok: true,
@@ -1941,6 +2075,7 @@ const fbPreset = async (opts = {}) => {
       }
       await backendStopAllSessions(cfg);
       await backendStopOtherFlow("FB");
+      await fbProxyClear();
       await fbClearState();
       await sleep(1000 * attempt);
     }
@@ -2056,6 +2191,7 @@ const fbFinish = async ({ uid, cookie, account: suppliedAccount, twofaSecret }) 
 };
 
 const fbCancel = async () => {
+  await fbProxyClear();
   const cfg = await fbConfig();
   let reply = "";
   if (cfg.sessionId) {
@@ -2477,6 +2613,27 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.action === "fb.sms.code") {
+    (async () => {
+      try {
+        const cfg = await fbConfig();
+        const stored = await chrome.storage.local.get(["fb_session", "fb_account"]).catch(() => ({}));
+        cfg.sessionId = cfg.sessionId || stored.fb_session || "";
+        if (!cfg.sessionId) throw new Error("No Facebook backend session");
+        if (!stored.fb_account || !stored.fb_account.phone) throw new Error("No Facebook phone number");
+        let code = await fbSmsCode(cfg, cfg.sessionId, 60000);
+        if (!code) {
+          await Bridge.clickMatching(cfg, cfg.sessionId, /otp|get code|verification/i, "OTP GROUP", 20, 15000).catch(() => null);
+          code = await fbSmsCode(cfg, cfg.sessionId, 30000);
+        }
+        sendResponse(code ? { ok: true, code } : { ok: false, error: "No SMS code from the bot" });
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message || String(e) });
+      }
+    })();
+    return true;
+  }
+
   if (msg.action === "fb.mail.warm") {
     (async () => {
       try {
@@ -2656,6 +2813,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.action === "fb.progress") {
     (async () => {
+      if (/waiting for code|submitting|done|cancelled|error/i.test(String(msg.status || ""))) {
+        await fbProxyClear();
+      }
       const r = await chrome.storage.local.get(["fb_last"]).catch(() => ({}));
       const prev = r.fb_last || {};
       if (prev.completed || prev.forced) { sendResponse({ ok: true, ignored: true }); return; }
@@ -2678,6 +2838,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === "fb.created") {
     (async () => {
       try {
+        await fbProxyClear();
         await chrome.storage.local.set({ fb_uid: msg.uid || "", fb_cookie: msg.cookie || "" });
         sendResponse(await fbFinish({ uid: msg.uid, cookie: msg.cookie, account: msg.account }));
       } catch (e) {
@@ -2706,3 +2867,5 @@ chrome.action.onClicked.addListener((tab) => {
   if (!tab || !tab.id) return;
   chrome.tabs.sendMessage(tab.id, { action: "status" }).catch(() => {});
 });
+
+fbProxyClear().catch(() => {});

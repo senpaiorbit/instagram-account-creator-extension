@@ -1,5 +1,5 @@
 /**
- * Facebook signup worker for the EasyIncomeX0Bot task flow.
+ * Facebook signup worker for the EARNOTPPANELBOT number task flow.
  *
  * The background worker supplies the name, password and a fresh inbox. This
  * script fills the signup form, fetches the email code, waits for the session
@@ -479,7 +479,8 @@
 
   const visibleInputs = () => $$("input").filter(visible);
 
-  const switchToEmailSignup = async () => {
+  const switchToEmailSignup = async (account) => {
+    if (account && account.phone) return false;
     if (!/what.s your mobile number|sign up with email address/i.test(pageText())) return false;
     const button = buttonByText(/^sign up with email address$/i);
     if (!button) return false;
@@ -519,15 +520,23 @@
       await setInput(last, account.lastName);
       filled = true;
     }
+    const contact = String(account.phone || account.email || "");
     const email = emailInput();
-    if (email && email.value !== account.email) {
-      await setInput(email, account.email);
+    if (email && email.value !== contact) {
+      await setInput(email, contact);
       filled = true;
     }
-    const emailConfirm = visibleNamed("input[name='reg_email_confirmation__']");
-    if (emailConfirm && emailConfirm.value !== account.email) {
-      await setInput(emailConfirm, account.email);
+    const mobile = account.phone ? mobileNumberInput() : null;
+    if (mobile && mobile.value !== contact) {
+      await setInput(mobile, contact);
       filled = true;
+    }
+    if (!account.phone) {
+      const emailConfirm = visibleNamed("input[name='reg_email_confirmation__']");
+      if (emailConfirm && emailConfirm.value !== contact) {
+        await setInput(emailConfirm, contact);
+        filled = true;
+      }
     }
     const password = passwordInput();
     if (password && password.value !== account.password) {
@@ -548,7 +557,8 @@
     const checks = [
       [firstInput(), account.firstName],
       [lastInput(), account.lastName],
-      [emailInput(), account.email],
+      [emailInput(), String(account.phone || account.email || "")],
+      [account.phone ? mobileNumberInput() : null, String(account.phone || "")],
       [passwordInput(), account.password],
     ];
     return checks.some(([element, value]) => element && visible(element) && String(element.value || "") !== String(value));
@@ -679,7 +689,7 @@
     if (state.code && !state.birthday) return "code";
     if (state.error) return await handlePageError(account, state.error);
     if (state.mobile) {
-      if (await switchToEmailSignup()) return "retry";
+      if (await switchToEmailSignup(account)) return "retry";
     }
     if (state.agree || state.dismiss) {
       await handlePagePrompts();
@@ -777,7 +787,19 @@
     }
   };
 
-  const waitForEmailCode = async (since) => {
+  const waitForCode = async (since, account) => {
+    if (account && account.phone) {
+      for (let round = 1; round <= CODE_ROUNDS; round++) {
+        progress("waiting for code", "Waiting for the Facebook SMS code (" + round + "/" + CODE_ROUNDS + ")");
+        const reply = await bg("fb.sms.code");
+        if (reply && reply.ok && reply.code) {
+          log("SMS code received from the bot");
+          return reply.code;
+        }
+        await sleep(2500);
+      }
+      return "";
+    }
     await bg("fb.mail.warm");
     for (let round = 1; round <= CODE_ROUNDS; round++) {
       progress("waiting for code", "Waiting for the Facebook email code (" + round + "/" + CODE_ROUNDS + ")");
@@ -814,7 +836,7 @@
     const password = $("input[name='pass']") || $("input[type='password']");
     if (!email || !password) return false;
     log("signing in with the new account");
-    await setInput(email, account.email);
+    await setInput(email, String(account.phone || account.email || ""));
     await setInput(password, account.password);
     const button = submitButton() || buttonByText(/^(log in|login|sign in)$/i);
     if (button) await clickElement(button);
@@ -834,8 +856,8 @@
       const codeInput = findCodeInput();
       if (codeInput && codeTries < CODE_ROUNDS) {
         codeTries += 1;
-        const code = await waitForEmailCode(since);
-        if (!code) throw new Error("Facebook email code did not arrive");
+        const code = await waitForCode(since, account);
+        if (!code) throw new Error("Facebook code did not arrive");
         await submitCode(code);
         await sleep(1000);
         continue;
@@ -878,7 +900,7 @@
     !!buttonByText(/create new account/i);
 
   const run = async (account) => {
-    if (!account || !account.email || !account.password) throw new Error("Facebook account details are incomplete");
+    if (!account || !(account.phone || account.email) || !account.password) throw new Error("Facebook account details are incomplete");
     await dismissConsent();
     if (findCodeInput()) {
       progress("waiting for code", "Resuming the Facebook code step");

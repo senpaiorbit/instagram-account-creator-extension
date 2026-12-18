@@ -125,7 +125,7 @@ terms, and the post-signup onboarding sheet.
   code. In backend mode it finds the bot's real **📥 Get code** button (emoji
   included) and clicks it first, then clicks the page resend so the bot is
   already watching the mailbox, waits 40 seconds, resends once more if needed,
-  and never restarts the account on an OTP timeout.
+  and in loop mode starts a new account automatically when the bot never sends the code.
 - If Instagram rejects the confirmation code (“The confirmation code you entered
   is invalid or has expired. Please make sure you entered your confirmation code
   correctly.”), the extension clears the attempt and restarts the signup from
@@ -241,13 +241,20 @@ It also ignores birthday/date fields when looking for the email confirmation
 code, so a mobile DOB page cannot be mistaken for the code page. If the birthday
 page does not advance, the page checker retries the whole signup from `/reg`.
 
-## Mail service
+## Facebook number mode
 
-The Create and Facebook panels each have a **Mail service** dropdown. The
-Facebook dropdown defaults to **mail.cx**; its choice is stored separately as
-`fb_mail_provider`, so changing the Instagram provider does not change the
-Facebook inbox. Facebook falls back to another automatic provider if mail.cx
-cannot create an inbox.
+Facebook now uses **@EARNOTPPANELBOT** and a mobile number instead of an email
+address. The bot's **GET NUMBER** menu supplies the country and number. Choose
+the country in the Facebook panel; the default is **United Kingdom +44**.
+
+Before the first signup step the extension fetches a free HTTP proxy for the
+same country from the proxyscrape list and applies it to Chrome. It clears the
+proxy as soon as Facebook asks for the SMS code, so the rest of the flow runs
+without a proxy. If no working free proxy is available, the flow continues
+without one instead of stopping.
+
+The SMS code is read from the number bot automatically. The Facebook email
+mailbox flow is no longer used.
 
 Popup → **Mail**, or the **Mail service** dropdown in the floating menu:
 
@@ -270,8 +277,8 @@ bridge at `https://telegram-userbot-bridge-dhcr.onrender.com`.
 - **Backend URL** — prefilled with the bridge URL.
 - **Flow selector** — Instagram sessions use `?flow=IG` and target
   `@PayGoeasy_bot`; Facebook sessions use `?flow=FB` and target
-  `@EasyIncomeX0Bot`. Both use the same backend URL, X-Key, and 2FA key.
-  Instagram also sends `/start` before opening the bot's Tasks menu.
+  `@EARNOTPPANELBOT`. Both use the same backend URL, X-Key, and 2FA key.
+  Both flows send `/start` before opening the bot menu.
 - **X-Key** — built into this personal build. Leave the field blank to use it;
   typing a value overrides it. The `rnd_…` value is the backend's default
   **2FA key** (`DEFAULT_TWOFA_KEY`), not the API auth key.
@@ -281,7 +288,7 @@ bridge at `https://telegram-userbot-bridge-dhcr.onrender.com`.
 Starting a preset first calls the bridge's `/api/v1/reset` endpoint, which stops
 every active session, including stale Telegram control sessions. It then stops
 the known session from the other flow (Facebook vs Instagram) and switches the
-target bot: `@PayGoeasy_bot` for Instagram and `@EasyIncomeX0Bot` for Facebook.
+target bot: `@PayGoeasy_bot` for Instagram and `@EARNOTPPANELBOT` for Facebook.
 This clears the “Another session is awaiting a Telegram reply. Retry shortly.”
 lock even when the lock came from a Telegram control session.
 

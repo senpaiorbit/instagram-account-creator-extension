@@ -1870,6 +1870,10 @@
           await sleep(3000);
         }
       }
+      if (await backendLoopOn()) {
+        UI && UI.status("Bot did not send the code — starting a new account automatically…", "warn");
+        if (await backendLoopNext()) throw new Error("OTP timeout restart in progress");
+      }
       UI && UI.toast("Bot did not send the code — enter it manually.", "warn");
       return await waitForManualCode(signupValue(), "email");
     }

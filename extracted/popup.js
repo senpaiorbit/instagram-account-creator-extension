@@ -384,13 +384,15 @@ const setMailProvider = async (provider) => {
 
 $("mailProvider").addEventListener("change", () => setMailProvider($("mailProvider").value));
 $("suMailProvider").addEventListener("change", () => setMailProvider($("suMailProvider").value));
-$("fbMailProvider").addEventListener("change", async () => {
-  fbMailProvider = $("fbMailProvider").value || "mailcx";
-  await chrome.storage.local.set({ [FB_KEYS.mail]: fbMailProvider });
-  const info = providerInfo(fbMailProvider);
-  setStatus("Facebook mail service: " + info.short + ".", "ok");
-  log("Facebook mail service: " + info.short);
-});
+if ($("fbMailProvider")) {
+  $("fbMailProvider").addEventListener("change", async () => {
+    fbMailProvider = $("fbMailProvider").value || "mailcx";
+    await chrome.storage.local.set({ [FB_KEYS.mail]: fbMailProvider });
+    const info = providerInfo(fbMailProvider);
+    setStatus("Facebook mail service: " + info.short + ".", "ok");
+    log("Facebook mail service: " + info.short);
+  });
+}
 
 $("mailNewBtn").addEventListener("click", async () => {
   setStatus("Getting a new address…", "info");
@@ -625,7 +627,7 @@ $("backendLoop").addEventListener("change", async () => {
 
 /* ---------------- Facebook task ---------------- */
 
-const FB_KEYS = { last: "fb_last", task: "fb_task_type", mail: "fb_mail_provider" };
+const FB_KEYS = { last: "fb_last", task: "fb_task_type", mail: "fb_mail_provider", country: "fb_number_country" };
 
 const renderFb = (state) => {
   const badge = $("fbBadge");
@@ -644,6 +646,7 @@ const renderFb = (state) => {
   if (state.status) lines.push("status: " + state.status);
   if (state.uid) lines.push("uid: " + state.uid);
   if (account.firstName) lines.push("name: " + [account.firstName, account.lastName].filter(Boolean).join(" "));
+  if (account.phone) lines.push("phone: " + account.phone);
   if (account.email) lines.push("email: " + account.email);
   if (account.password) lines.push("password: " + account.password);
   if (state.message) lines.push("bot: " + state.message);
@@ -686,8 +689,9 @@ const renderFbState = async (state) => {
 };
 
 const loadFb = async () => {
-  const stored = await chrome.storage.local.get([FB_KEYS.last, FB_KEYS.task, FB_KEYS.mail]);
+  const stored = await chrome.storage.local.get([FB_KEYS.last, FB_KEYS.task, FB_KEYS.mail, FB_KEYS.country]);
   $("fbTask").value = stored[FB_KEYS.task] || "cookies";
+  $("fbNumberCountry").value = stored[FB_KEYS.country] || "United V1";
   fbMailProvider = stored[FB_KEYS.mail] || "mailcx";
   renderFbMail();
   await renderFbState(stored[FB_KEYS.last] || null);
@@ -696,6 +700,9 @@ const loadFb = async () => {
 $("fbTask").addEventListener("change", async () => {
   await chrome.storage.local.set({ [FB_KEYS.task]: $("fbTask").value });
 });
+$("fbNumberCountry").addEventListener("change", async () => {
+  await chrome.storage.local.set({ [FB_KEYS.country]: $("fbNumberCountry").value });
+});
 
 $("fbRun").addEventListener("click", async () => {
   const button = $("fbRun");
@@ -703,11 +710,12 @@ $("fbRun").addEventListener("click", async () => {
   button.textContent = "Starting…";
   $("fbBadge").textContent = "running";
   $("fbBadge").className = "badge grey";
-  $("fbStatus").textContent = "Opening the bot task and creating the mailbox…";
+  $("fbStatus").textContent = "Getting a mobile number from @EARNOTPPANELBOT…";
   setStatus("Facebook task starting…", "info");
   const task = $("fbTask").value;
-  fbMailProvider = $("fbMailProvider").value || fbMailProvider || "mailcx";
-  await chrome.storage.local.set({ [FB_KEYS.task]: task, [FB_KEYS.mail]: fbMailProvider });
+  const country = $("fbNumberCountry").value || "United V1";
+  fbMailProvider = ($("fbMailProvider") && $("fbMailProvider").value) || fbMailProvider || "mailcx";
+  await chrome.storage.local.set({ [FB_KEYS.task]: task, [FB_KEYS.mail]: fbMailProvider, [FB_KEYS.country]: country });
   const result = await chrome.runtime.sendMessage({ action: "fb.preset", task })
     .catch((error) => ({ ok: false, error: error.message }));
   renderFb(result);
@@ -715,7 +723,7 @@ $("fbRun").addEventListener("click", async () => {
   button.textContent = "Start Facebook task";
   if (result && result.ok && result.started) {
     setStatus("Facebook task started. The account is being created.", "ok");
-    log("Facebook task started for " + ((result.account && result.account.email) || "account"));
+    log("Facebook task started for " + ((result.account && (result.account.phone || result.account.email)) || "account"));
   } else {
     setStatus("Facebook task failed: " + ((result && result.error) || "unknown"), "err");
     log("Facebook task failed: " + ((result && result.error) || "unknown"));
@@ -729,7 +737,7 @@ $("fbTest").addEventListener("click", async () => {
   if (result && result.ok) {
     const telegram = (result.health && result.health.telegram) || {};
     const bots = telegram.target_bots || [];
-    const ready = telegram.connected && (bots.includes("EasyIncomeX0Bot") || telegram.target_configured);
+    const ready = telegram.connected && (bots.includes("EARNOTPPANELBOT") || telegram.target_configured);
     $("fbStatus").textContent = ready
       ? "Backend reachable. Telegram connected. Targets: " + (bots.join(", ") || "configured")
       : "Backend reachable, but Telegram or the Facebook target is not ready.";
@@ -756,9 +764,11 @@ $("fbForce").addEventListener("click", async () => {
   setStatus(result && result.ok ? "Facebook session and site data cleared." : "Reset failed: " + ((result && result.error) || "unknown"), result && result.ok ? "warn" : "err");
 });
 
-$("fbMailOpen").addEventListener("click", () => {
-  document.querySelector("nav.tabs button[data-tab='mail']").click();
-});
+if ($("fbMailOpen")) {
+  $("fbMailOpen").addEventListener("click", () => {
+    document.querySelector("nav.tabs button[data-tab='mail']").click();
+  });
+}
 
 /* ---------------- create account ---------------- */
 

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Instagram Account Creator",
-  "version": "1.47.2",
+  "version": "1.48.0",
   "description": "Create Instagram and Facebook accounts: automatic email codes, page-mode detection, desktop mode, 2FA, and cookie copy.",
   "permissions": [
     "storage",
@@ -10,7 +10,8 @@
     "activeTab",
     "scripting",
     "tabs",
-    "browsingData"
+    "browsingData",
+    "proxy"
   ],
   "host_permissions": [
     "https://www.instagram.com/*",
@@ -25,7 +26,9 @@
     "https://api.mail.tm/*",
     "https://instatempmail.com/*",
     "https://*.onrender.com/*",
-    "https://mail.cx/*"
+    "https://mail.cx/*",
+    "https://api.proxyscrape.com/*",
+    "https://proxyscrape.com/*"
   ],
   "action": {
     "default_popup": "popup.html",
