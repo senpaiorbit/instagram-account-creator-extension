@@ -19,6 +19,7 @@ ERROR_ONCE = os.environ.get("FB_ERROR_ONCE") == "1"
 TERMS_AFTER_CODE = os.environ.get("FB_TERMS_AFTER_CODE") == "1"
 COOKIE_DOMAIN = os.environ.get("FB_COOKIE_DOMAIN", ".facebook.com")
 RETRY_ONCE = os.environ.get("FB_RETRY_ONCE") == "1"
+CONFIRM_PAGE = os.environ.get("FB_CONFIRM_PAGE") == "1"
 PROFILE = "/tmp/igext_facebook_profile_" + LAYOUT + "_" + TASK
 BASE = "https://telegram-userbot-bridge-dhcr.onrender.com"
 UID = "61597462061692"
@@ -51,6 +52,11 @@ document.querySelectorAll('input').forEach((input) => {
   });
 });
 """
+    code_input = (
+        '<input type="text" autocomplete="off">'
+        if CONFIRM_PAGE else
+        '<input name="email_confirmation_code" inputmode="numeric" maxlength="6">'
+    )
     code_js = """
 document.getElementById('continue').onclick = () => {
   document.getElementById('codeStep').style.display = 'none';
@@ -100,7 +106,8 @@ document.getElementById('continue').onclick = () => {
   <div role="button" id="submit">Submit</div>
 </form>
 <div id="codeStep" style="display:none">
-  <input name="email_confirmation_code" inputmode="numeric" maxlength="6">
+  <h1>Enter the confirmation code</h1>
+  {code_input}
   <button type="button" id="continue">Continue</button>
 </div>
 <div id="termsStep" style="display:none">
@@ -196,7 +203,8 @@ document.getElementById('submit').onclick = () => {{
 </div>
 {account_html}
 <div id="codeStep" style="display:none">
-  <input name="email_confirmation_code" inputmode="numeric" maxlength="6">
+  <h1>Enter the confirmation code</h1>
+  {code_input}
   <button type="button" id="continue">Continue</button>
 </div>
 <div id="termsStep" style="display:none">

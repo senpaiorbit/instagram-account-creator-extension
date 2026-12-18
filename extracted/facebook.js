@@ -99,6 +99,10 @@
     return candidates.find(visible) || buttonByText(/^(sign up|create account|submit|continue|next)$/i);
   };
 
+  const confirmationPage = () =>
+    /confirmemail|confirm_email|confirmation/i.test(location.pathname + location.search) ||
+    /enter the confirmation code|confirmation code/i.test(pageText());
+
   const findCodeInput = () => {
     const named = [
       $("input[name='email_confirmation_code']"),
@@ -106,11 +110,16 @@
       $("input[autocomplete='one-time-code']"),
     ].find(visible);
     if (named) return named;
-    return $$("input").find((input) => visible(input) && (
+    const described = $$("input").find((input) => visible(input) && (
       /code|confirmation/i.test([input.name, input.id, input.getAttribute("aria-label"), input.placeholder].filter(Boolean).join(" ")) ||
       String(input.inputMode || "").toLowerCase() === "numeric" ||
       input.maxLength === 6
-    )) || null;
+    ));
+    if (described) return described;
+    if (confirmationPage()) {
+      return $$("input").find((input) => visible(input) && !/hidden|password|checkbox|radio|submit/i.test(input.type || "")) || null;
+    }
+    return null;
   };
 
   const pageText = () => textOf(document.body);
@@ -764,9 +773,6 @@
         continue;
       }
 
-      const cookies = await readCookies();
-      if (cookies.uid) return cookies;
-
       const codeInput = findCodeInput();
       if (codeInput && codeTries < CODE_ROUNDS) {
         codeTries += 1;
@@ -776,6 +782,9 @@
         await sleep(1000);
         continue;
       }
+
+      const cookies = await readCookies();
+      if (cookies.uid) return cookies;
 
       if (loginTries < 1 && await ensureLoggedIn(account)) {
         loginTries += 1;
@@ -1011,6 +1020,10 @@
     if (!task || !task.active || !task.account) return;
     if (!/facebook\.com$/i.test(location.hostname)) return;
     if (/2fac|two_factor|security/i.test(location.pathname)) return;
+    if (findCodeInput()) {
+      await waitForAccount(task.account, 0).catch(() => {});
+      return;
+    }
     const cookies = await readCookies();
     if (cookies.uid && cookies.cookie) {
       await finish(task.account, cookies).catch(() => {});
