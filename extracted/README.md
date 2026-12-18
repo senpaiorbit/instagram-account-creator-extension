@@ -254,11 +254,8 @@ Facebook account details (first name, last name and password) always come from
   **Mail service** dropdown. The extension creates a mailbox and reads the code
   from it.
 
-In number mode, before the first signup step the extension fetches a free HTTP
-proxy for the selected country from the proxyscrape list and applies it to
-Chrome. It clears the proxy as soon as Facebook asks for the SMS code. If no
-working free proxy is available, the flow continues without one instead of
-stopping.
+No proxy is used. The Facebook page opens while the number is being fetched, so
+the signup page is ready immediately after the number arrives.
 
 The SMS code is read from the number bot automatically. After the account is
 created, the extension switches back to **@EasyIncomeX0Bot** to send the UID,

@@ -1504,7 +1504,6 @@ const backendPresetOnce = async (restarts = 0) => {
   const cfg = await backendConfig();
   if (!cfg.key) throw new Error("Backend X-Key is not configured.");
   await stopFacebookTab();
-  await fbProxyClear();
   const stale = await backendStopAllSessions(cfg);
   const other = await backendStopOtherFlow("IG");
   if (stale.length) pushLog("backend preset: stopped stale sessions " + stale.join(", "));
@@ -1664,9 +1663,6 @@ const FB_NUMBER_BOT = "EARNOTPPANELBOT";
 const FB_NUMBER_COUNTRY = "United V1";
 const FB_CONTACT_KEY = "fb_contact_mode";
 const FB_NUMBER_BOT_KEY = "fb_number_bot";
-const FB_COUNTRY_CODES = {
-  Bangladesh: "bd", Guinea: "gn", Italy: "it", United: "gb", Germany: "de",
-};
 const FB_SIGNUP_URL = "https://www.facebook.com/reg/";
 const FB_TWOFA_URL = "https://www.facebook.com/security/2fac/setup/intro/";
 const FB_TASK_LABELS = {
@@ -1677,73 +1673,6 @@ const FB_KEYS = [
   "fb_session", "fb_cursor", "fb_account", "fb_last", "fb_mail",
   "fb_uid", "fb_cookie", "fb_started_at", "fb_2fa_secret", "fb_2fa", "fb_number",
 ];
-
-const fbCountryCode = (label) => {
-  const name = String(label || "").match(/^[A-Za-z]+/);
-  return (name && FB_COUNTRY_CODES[name[0]]) || "gb";
-};
-
-const fbProxyClear = async () => {
-  try { await chrome.proxy.settings.clear({ scope: "regular" }); } catch (e) {}
-};
-
-const fbProxyText = async (url) => {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
-  try {
-    const res = await fetch(url, { cache: "no-store", signal: controller.signal });
-    return res.ok ? await res.text() : "";
-  } catch (e) {
-    return "";
-  } finally {
-    clearTimeout(timer);
-  }
-};
-
-const fbSetProxy = async (countryCode) => {
-  const code = String(countryCode || "gb").toLowerCase();
-  const sources = [
-    "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&country=" + code + "&protocol=http&proxy_format=ipport&format=text",
-    "https://api.proxyscrape.com/v2/?request=displayproxies&protocol=http&timeout=10000&country=" + code + "&ssl=all&anonymity=all",
-  ];
-  const seen = new Set();
-  let tried = 0;
-  for (const source of sources) {
-    const text = await fbProxyText(source);
-    for (const line of text.split(/\r?\n/)) {
-      if (tried >= 6) break;
-      const match = line.trim().match(/^(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})$/);
-      if (!match || seen.has(line.trim())) continue;
-      seen.add(line.trim());
-      tried += 1;
-      const host = match[1];
-      const port = Number(match[2]);
-      try {
-        await chrome.proxy.settings.set({
-          value: {
-            mode: "fixed_servers",
-            rules: { singleProxy: { scheme: "http", host, port }, bypassList: ["<local>"] },
-          },
-          scope: "regular",
-        });
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 5000);
-        const probe = await fetch("https://www.facebook.com/", {
-          method: "HEAD", cache: "no-store", signal: controller.signal,
-        }).catch(() => null);
-        clearTimeout(timer);
-        if (probe && probe.status < 500) {
-          pushLog("fb proxy: " + host + ":" + port + " (" + code + ")");
-          return { host, port, countryCode: code };
-        }
-      } catch (e) {}
-      await fbProxyClear();
-    }
-  }
-  await fbProxyClear();
-  pushLog("fb proxy: no working " + code + " proxy — continuing without proxy");
-  return null;
-};
 
 const fbConfig = async () => {
   const cfg = await Bridge.config({
@@ -1866,7 +1795,6 @@ const fbGetNumber = async (cfg, sessionId) => {
   return {
     phone: phoneLabel.replace(/\D/g, ""),
     country: label,
-    countryCode: fbCountryCode(label),
   };
 };
 
@@ -2012,7 +1940,6 @@ const fbStopSession = async (cfg) => {
 const fbPresetOnce = async (opts = {}) => {
   const cfg = await fbConfig();
   if (!cfg.key) throw new Error("Backend X-Key is not configured.");
-  await fbProxyClear();
   await stopInstagramTab();
   if (cfg.sessionId) {
     await backendCancelBotFlow(cfg, cfg.sessionId, 5000);
@@ -2054,7 +1981,7 @@ const fbPresetOnce = async (opts = {}) => {
     birthday: "1993-05-15",
     gender: "2",
   };
-  let proxy = null;
+  const tabPromise = ensureFacebookTab();
   if (contact === "mail") {
     const box = await fbMailbox();
     account.email = box.email;
@@ -2073,7 +2000,6 @@ const fbPresetOnce = async (opts = {}) => {
     const number = await fbGetNumber(cfg, sessionId);
     account.phone = number.phone;
     account.country = number.country;
-    account.countryCode = number.countryCode;
     await chrome.storage.local.set({
       fb_account: account,
       fb_number: number.phone,
@@ -2081,16 +2007,9 @@ const fbPresetOnce = async (opts = {}) => {
       fb_number_bot: numberBot,
       fb_started_at: Date.now(),
     });
-    proxy = await fbSetProxy(number.countryCode);
-    if (proxy) pushLog("fb preset: using " + number.countryCode + " proxy for the first step");
-    setTimeout(() => { fbProxyClear().catch(() => {}); }, 90000);
   }
 
-  const tab = await ensureFacebookTab();
-  if (proxy) {
-    await chrome.tabs.reload(tab.id).catch(() => {});
-    await sleep(1500);
-  }
+  const tab = await tabPromise;
   await sendFacebookCreate(tab.id, account);
   return fbSaveLast({
     ok: true,
@@ -2119,8 +2038,7 @@ const fbPreset = async (opts = {}) => {
       }
       await backendStopAllSessions(cfg);
       await backendStopOtherFlow("FB");
-      await fbProxyClear();
-      await fbClearState();
+          await fbClearState();
       await sleep(1000 * attempt);
     }
   }
@@ -2238,7 +2156,6 @@ const fbFinish = async ({ uid, cookie, account: suppliedAccount, twofaSecret }) 
 };
 
 const fbCancel = async () => {
-  await fbProxyClear();
   const cfg = await fbConfig();
   await Bridge.setTarget(cfg, FB_TARGET_BOT).catch(() => null);
   let reply = "";
@@ -2865,8 +2782,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === "fb.progress") {
     (async () => {
       if (/waiting for code|submitting|done|cancelled|error/i.test(String(msg.status || ""))) {
-        await fbProxyClear();
-      }
+            }
       const r = await chrome.storage.local.get(["fb_last"]).catch(() => ({}));
       const prev = r.fb_last || {};
       if (prev.completed || prev.forced) { sendResponse({ ok: true, ignored: true }); return; }
@@ -2889,8 +2805,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === "fb.created") {
     (async () => {
       try {
-        await fbProxyClear();
-        await chrome.storage.local.set({ fb_uid: msg.uid || "", fb_cookie: msg.cookie || "" });
+              await chrome.storage.local.set({ fb_uid: msg.uid || "", fb_cookie: msg.cookie || "" });
         sendResponse(await fbFinish({ uid: msg.uid, cookie: msg.cookie, account: msg.account }));
       } catch (e) {
         const stored = await chrome.storage.local.get(["fb_account"]).catch(() => ({}));
@@ -2930,4 +2845,3 @@ chrome.action.onClicked.addListener((tab) => {
   chrome.tabs.sendMessage(tab.id, { action: "status" }).catch(() => {});
 });
 
-fbProxyClear().catch(() => {});
