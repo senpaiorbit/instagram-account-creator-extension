@@ -299,6 +299,35 @@
     return res && res.ok ? res.data : null;
   };
 
+  /** Switch the backend's target bot for the current flow. */
+  const setTarget = async (cfg, username) => {
+    try {
+      const res = await request(cfg, "/api/v1/target", {
+        method: "POST", body: { username }, timeout: 20000,
+      });
+      if (res.ok) return { ok: true, target: (res.data && res.data.target_bot) || username };
+      return { ok: false, unsupported: res.status === 404 || res.status === 405, status: res.status };
+    } catch (e) {
+      return { ok: false, error: e && e.message ? e.message : String(e) };
+    }
+  };
+
+  /** Stop every active session, including stale Telegram control sessions. */
+  const resetAll = async (cfg) => {
+    try {
+      const res = await request(cfg, "/api/v1/reset", {
+        method: "POST", body: {}, timeout: 20000,
+      });
+      if (res.ok) {
+        await storageSet({ [cfg.sessionKey]: "", [cfg.cursorKey]: 0 });
+        return { ok: true, stopped: Number((res.data && res.data.stopped) || 0) };
+      }
+      return { ok: false, unsupported: res.status === 404 || res.status === 405, status: res.status };
+    } catch (e) {
+      return { ok: false, error: e && e.message ? e.message : String(e) };
+    }
+  };
+
   /** Stop every active session owned by this client. */
   const stopAll = async (cfg) => {
     const stopped = [];
@@ -510,7 +539,7 @@
 
   globalThis.Bridge = {
     DEFAULT_URL, DEFAULT_KEY, DEFAULT_TWOFA, TEMPLATE_KEY, API_KEY,
-    config, ensureSession, send, sendTemplate, messages, poll, stop, stopAll, click, clickMatching, cancel,
+    config, ensureSession, send, sendTemplate, messages, poll, stop, stopAll, resetAll, setTarget, click, clickMatching, cancel,
     runFlow, runTemplate, installTemplates, registerTemplates, templateStore,
     interpolate, codeFrom, findButton, rateSeconds, busy, errorText, sleep,
   };

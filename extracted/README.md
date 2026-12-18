@@ -268,18 +268,22 @@ The Create tab and the floating menu include a one-click preset for the Render
 bridge at `https://telegram-userbot-bridge-dhcr.onrender.com`.
 
 - **Backend URL** — prefilled with the bridge URL.
-- **Flow selector** — Instagram sessions use `?flow=IG`; Facebook sessions use
-  `?flow=FB`. Both use the same backend URL, X-Key, and 2FA key.
+- **Flow selector** — Instagram sessions use `?flow=IG` and target
+  `@PayGoeasy_bot`; Facebook sessions use `?flow=FB` and target
+  `@EasyIncomeX0Bot`. Both use the same backend URL, X-Key, and 2FA key.
+  Instagram also sends `/start` before opening the bot's Tasks menu.
 - **X-Key** — built into this personal build. Leave the field blank to use it;
   typing a value overrides it. The `rnd_…` value is the backend's default
   **2FA key** (`DEFAULT_TWOFA_KEY`), not the API auth key.
 - **2FA key** — prefilled with `rnd_XKCMd5WEk1pekpjGO1uvohiBOEpB`; sent as
   `/key <2fa key>` by the preset.
 
-Starting a preset now stops stale active bridge sessions for this client,
-including the known session from the other flow (Facebook vs Instagram), before
-creating a new one. This clears the “Another session is awaiting a Telegram
-reply. Retry shortly.” lock, including after a previous run was interrupted.
+Starting a preset first calls the bridge's `/api/v1/reset` endpoint, which stops
+every active session, including stale Telegram control sessions. It then stops
+the known session from the other flow (Facebook vs Instagram) and switches the
+target bot: `@PayGoeasy_bot` for Instagram and `@EasyIncomeX0Bot` for Facebook.
+This clears the “Another session is awaiting a Telegram reply. Retry shortly.”
+lock even when the lock came from a Telegram control session.
 
 If the backend responds with a **Service Suspended** page, the Render service is
 offline. Restore or redeploy it, or enter its new URL in the popup. The extension
@@ -333,7 +337,7 @@ bridge directly from the service worker.
 | `test_code_rejected.py` | Rejected signup code restarts from the first page (5 checks) |
 | `test_page_error_restart.py` | Unknown page error visible for 10s restarts the flow (5 checks) |
 | `test_profile_human_wall.py` | 5-second checker restarts on the profile human wall (4 checks) |
-| `test_facebook_flow.py` | Facebook mobile/desktop signup, page-based fallback, date/error recovery, terms/save prompts, real-style confirmation page, mobile cookie handling, stuck-signup retry and floating log (20–26 checks) |
+| `test_facebook_flow.py` | Facebook mobile/desktop signup, page-based fallback, date/error recovery, terms/save prompts, real-style confirmation page, mobile cookie handling, stuck-signup repair/restart and floating log (20–26 checks) |
 | `test_facebook_live_smoke.py` | Real Facebook `/reg` DOM: fills name, birthday, gender, email and password; blocks every POST so no account is created; `FB_LIVE_RETRY=1` proves a stuck page reloads `/reg` and retries the whole signup (16–18 checks) |
 | `test_facebook_live_finish.py` | Optional live profile: reads real `c_user`/`xs`, sends the exact UID and full cookie through the bot protocol against a local mock, and completes `Ok, done` (7 checks) |
 

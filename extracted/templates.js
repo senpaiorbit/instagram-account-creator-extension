@@ -16,6 +16,7 @@
 
   globalThis.BRIDGE_TEMPLATES = {
     "ig.nav": steps(
+      send("/start", 15),
       click("Tasks", 10, true),
       click("Create Inst", 10, true),
       click("Start", 30, true),

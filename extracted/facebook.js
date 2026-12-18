@@ -725,8 +725,10 @@
   };
 
   const fillSignupForm = async (account) => {
-    const firstName = await openSignupForm();
-    if (!firstName) throw new Error("Facebook signup form did not appear");
+    if (!signupFirstName() && !visibleInputs().length) {
+      const firstName = await openSignupForm();
+      if (!firstName) throw new Error("Facebook signup form did not appear");
+    }
 
     const deadline = Date.now() + 90000;
     let lastPage = "";
@@ -863,7 +865,7 @@
   const finish = async (account, cookies) => {
     if (!cookies.uid || !cookies.cookie) throw new Error("Facebook session cookie was not found");
     await chrome.storage.local.set({
-      fb_task: { active: false, account, uid: cookies.uid, at: Date.now() },
+      fb_task: { active: false, account, uid: cookies.uid, repair: 0, at: Date.now() },
     });
     progress("submitting", "Sending the UID and cookie to the bot");
     await bg("fb.created", { uid: cookies.uid, cookie: cookies.cookie, account });
@@ -878,6 +880,12 @@
   const run = async (account) => {
     if (!account || !account.email || !account.password) throw new Error("Facebook account details are incomplete");
     await dismissConsent();
+    if (findCodeInput()) {
+      progress("waiting for code", "Resuming the Facebook code step");
+      const cookies = await waitForAccount(account, Date.now() - 60000);
+      await finish(account, cookies);
+      return;
+    }
     if (!signupSurface()) {
       progress("opening signup", "Opening the Facebook signup page");
       location.href = FB_SIGNUP;
@@ -885,11 +893,10 @@
     }
 
     progress("filling form", "Creating the Facebook account");
-    // The 5s module: let the SPA finish its first render, then wait for either
-    // the form or a Get Started/Create account button instead of assuming the
-    // first DOM snapshot is stable.
+    // Resume from the current step when the page already has fields or a
+    // button. Only wait for a fresh form when the page is still blank.
     await sleep(FB_START_WAIT_MS);
-    if (!signupFirstName()) {
+    if (!signupFirstName() && !visibleInputs().length) {
       const ready = await waitForSignupForm(15000);
       if (!ready) throw new Error("Facebook signup form did not appear after the 5s wait");
     }
@@ -901,38 +908,53 @@
 
   let running = false;
 
+  const FIXABLE_ERROR = /stuck|unchanged|validation|invalid|code|confirmation|stopped advancing|did not arrive|code input|visible fields still empty/i;
+  const MAX_REPAIRS = 3;
+
   const start = async (account) => {
     if (running) return;
     running = true;
     try {
       const stored = await chrome.storage.local.get(["fb_task"]).catch(() => ({}));
-      const attempt = Number((stored.fb_task && stored.fb_task.attempt) || 0);
-      await chrome.storage.local.set({ fb_task: { active: true, account, attempt, at: Date.now() } });
-      await run(account);
-    } catch (error) {
-      const message = error && error.message ? error.message : String(error);
-      const cookies = await readCookies().catch(() => ({ uid: "", cookie: "" }));
-      if (cookies.uid && cookies.cookie) {
-        await finish(account, cookies).catch(() => {});
-        return;
+      const previous = stored.fb_task || {};
+      let repair = previous.active ? Number(previous.repair || 0) : 0;
+      while (true) {
+        await chrome.storage.local.set({ fb_task: { active: true, account, repair, at: Date.now() } });
+        try {
+          await run(account);
+          return;
+        } catch (error) {
+          const message = error && error.message ? error.message : String(error);
+          const cookies = await readCookies().catch(() => ({ uid: "", cookie: "" }));
+          if (cookies.uid && cookies.cookie) {
+            await finish(account, cookies).catch(() => {});
+            return;
+          }
+          if (/email is already|suspended|disabled|confirm your identity|invalid password/i.test(message)) {
+            log("flow stopped: " + message);
+            progress("error", message);
+            await chrome.storage.local.set({ fb_task: { active: false, account, error: message, repair: 0, at: Date.now() } });
+            return;
+          }
+          if (FIXABLE_ERROR.test(message) && repair < MAX_REPAIRS) {
+            repair += 1;
+            log("repairing current step " + repair + "/" + MAX_REPAIRS + " after: " + message);
+            progress("repairing", "Fixing the current Facebook step (" + repair + "/" + MAX_REPAIRS + ")");
+            await chrome.storage.local.set({ fb_task: { active: true, account, repair, at: Date.now() } });
+            await sleep(1500);
+            continue;
+          }
+          const reason = FIXABLE_ERROR.test(message)
+            ? "3 repairs failed"
+            : "unknown error";
+          log("restarting signup from the start (" + reason + "): " + message);
+          progress("restarting", "Restarting Facebook signup from the start…");
+          await chrome.storage.local.set({ fb_task: { active: true, account, repair: 0, at: Date.now() } });
+          await sleep(1000);
+          location.href = FB_SIGNUP;
+          return;
+        }
       }
-      const fatal = /email is already|suspended|disabled|confirm your identity|invalid password/i.test(message);
-      const stored = await chrome.storage.local.get(["fb_task"]).catch(() => ({}));
-      const attempt = Number((stored.fb_task && stored.fb_task.attempt) || 0);
-      if (!fatal && attempt < 2) {
-        const next = attempt + 1;
-        log("flow retry " + next + "/2 after: " + message);
-        progress("retrying", "Retrying Facebook signup (" + next + "/2)");
-        await chrome.storage.local.set({
-          fb_task: { active: true, account, attempt: next, at: Date.now() },
-        });
-        await sleep(1200);
-        location.href = FB_SIGNUP;
-        return;
-      }
-      log("flow stopped: " + message);
-      progress("error", message);
-      await chrome.storage.local.set({ fb_task: { active: false, account, error: message, at: Date.now() } });
     } finally {
       running = false;
     }

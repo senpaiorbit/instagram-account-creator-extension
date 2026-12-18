@@ -1349,6 +1349,13 @@ const backendStopSession = async (cfg) => {
 
 const backendStopAllSessions = async (cfg) => {
   try {
+    const reset = await Bridge.resetAll(cfg);
+    if (reset.ok) {
+      await chrome.storage.local.remove([
+        "ig_backend_session", "ig_backend_cursor", "fb_session", "fb_cursor",
+      ]).catch(() => {});
+      return ["all"];
+    }
     return await Bridge.stopAll(cfg);
   } catch (e) {
     return [];
@@ -1480,6 +1487,8 @@ const backendPresetOnce = async (restarts = 0) => {
   const other = await backendStopOtherFlow("IG");
   if (stale.length) pushLog("backend preset: stopped stale sessions " + stale.join(", "));
   if (other) pushLog("backend preset: stopped the Facebook bridge session");
+  const target = await Bridge.setTarget(cfg, "PayGoeasy_bot");
+  if (target.ok) pushLog("backend preset: target bot @" + target.target);
   cfg.sessionId = "";
   const sessionId = await Bridge.ensureSession(cfg);
   await Bridge.registerTemplates(cfg);
@@ -1838,6 +1847,8 @@ const fbPresetOnce = async (opts = {}) => {
   const other = await backendStopOtherFlow("FB");
   if (stale.length) pushLog("fb preset: stopped stale sessions " + stale.join(", "));
   if (other) pushLog("fb preset: stopped the Instagram bridge session");
+  const target = await Bridge.setTarget(cfg, FB_TARGET_BOT);
+  if (target.ok) pushLog("fb preset: target bot @" + target.target);
   await fbClearState();
   await fbClearSiteData();
 
