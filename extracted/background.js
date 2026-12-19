@@ -1945,17 +1945,24 @@ const fbGetNumber = async (cfg, sessionId) => {
   const countryMessages = (countryReply && countryReply.messages && countryReply.messages.length)
     ? countryReply.messages : (countryReply && countryReply.reply ? [countryReply.reply] : []);
   batch = { messages: countryMessages };
-  const phoneLabel = Bridge.findButton(batch.messages, /^\+\d{6,15}\b/);
+  const phoneLabel = Bridge.findButton(batch.messages, /\+\d{6,15}\b/);
   if (!phoneLabel) throw new Error("The number bot did not send a phone number");
   await Bridge.send(cfg, { msg: phoneLabel, type: "button", wait: 8 }).catch(() => {});
+  // Labels look like "+447559500675 V3" and may include a copy icon. The
+  // trailing version marker is not part of the phone number.
+  const phoneMatch = phoneLabel.match(/(\+?\d{6,15})\b/);
+  const phone = phoneMatch ? phoneMatch[1] : phoneLabel.replace(/\D/g, "");
   return {
-    phone: phoneLabel.replace(/\D/g, ""),
+    phone,
+    phoneDigits: phone.replace(/\D/g, ""),
     country: label,
   };
 };
 
 const fbSmsCode = async (cfg, sessionId, timeout) => {
-  const found = await backendPollMessages(
+  // Scan from the beginning: the OTP can arrive while the number-selection
+  // response is being processed, before the saved cursor moves to it.
+  const found = await backendScanSession(
     cfg,
     sessionId,
     (all) => {
@@ -1964,15 +1971,15 @@ const fbSmsCode = async (cfg, sessionId, timeout) => {
         const text = String(message.text || "").trim();
         const bare = text.match(/^\d{4,8}$/);
         if (bare) return bare[0];
-        if (/code|otp|verification|sms/i.test(text)) {
-          const code = backendCode(text, 6) || backendCode(text, 5) || backendCode(text, 4);
-          if (code) return code;
-        }
+        // SMS panels often send "United V3 +447... 61848" without the word
+        // "code", so inspect every standalone 4-8 digit group too.
+        const code = backendCode(text, 6) || backendCode(text, 5) || backendCode(text, 4);
+        if (code) return code;
         for (const row of message.buttons || []) {
           for (const button of (Array.isArray(row) ? row : [row])) {
             const label = String((button && (button.text || button.label)) || button || "").trim();
-            const hit = label.match(/^\d{4,8}$/);
-            if (hit) return hit[0];
+            const hit = label.match(/(?:^|\D)(\d{4,8})(?!\d)/);
+            if (hit) return hit[1];
           }
         }
       }

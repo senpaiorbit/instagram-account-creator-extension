@@ -508,6 +508,68 @@
     return false;
   };
 
+  const digitsOnly = (value) => String(value || "").replace(/\D/g, "");
+
+  const samePhone = (element, value) =>
+    Boolean(element) && digitsOnly(element.value) === digitsOnly(value);
+
+  const countryAliases = (account) => {
+    const raw = String(account.country || "").replace(/\s+V\d+$/i, "").trim();
+    const phone = String(account.phone || "");
+    const byPhone = [
+      [/^\+44/, "United Kingdom"], [/^\+39/, "Italy"], [/^\+49/, "Germany"],
+      [/^\+880/, "Bangladesh"], [/^\+224/, "Guinea"],
+    ].find(([re]) => re.test(phone));
+    const name = byPhone ? byPhone[1] : raw;
+    const map = {
+      "united": ["United Kingdom", "UK", "GB", "+44", "44"],
+      "united kingdom": ["United Kingdom", "UK", "GB", "+44", "44"],
+      "italy": ["Italy", "IT", "+39", "39"],
+      "germany": ["Germany", "DE", "+49", "49"],
+      "bangladesh": ["Bangladesh", "BD", "+880", "880"],
+      "guinea": ["Guinea", "GN", "+224", "224"],
+    };
+    return map[name.toLowerCase()] || [name, raw].filter(Boolean);
+  };
+
+  const selectCountry = async (account) => {
+    if (!account.phone) return false;
+    const aliases = countryAliases(account).map((item) => String(item).toLowerCase());
+    const selects = $$("select").filter(visible).filter((select) => {
+      const hint = [select.name, select.id, select.getAttribute("aria-label"), select.autocomplete]
+        .filter(Boolean).join(" ");
+      return /country|phone|dial/i.test(hint);
+    });
+    for (const select of selects) {
+      const match = [...select.options].find((option) => {
+        const text = String(option.textContent || "").toLowerCase();
+        const value = String(option.value || "").toLowerCase();
+        return aliases.some((alias) => text === alias || value === alias ||
+          text.includes(alias) || value.includes(alias));
+      });
+      if (match) {
+        await setSelect(select, match.value);
+        log("Facebook phone country: " + String(match.textContent || "").trim());
+        return true;
+      }
+    }
+    const combo = comboboxByLabel(/country|phone country|country code/i);
+    if (combo) {
+      await clickElement(combo);
+      await sleep(350);
+      const option = $$("[role='option']").filter(visible).find((item) => {
+        const text = textOf(item).toLowerCase();
+        return aliases.some((alias) => text === alias || text.includes(alias));
+      });
+      if (option) {
+        await clickElement(option);
+        log("Facebook phone country: " + textOf(option));
+        return true;
+      }
+    }
+    return false;
+  };
+
   const fillCurrentStep = async (account) => {
     let filled = false;
     const first = firstInput();
@@ -522,15 +584,17 @@
     }
     const contact = String(account.phone || account.email || "");
     const email = emailInput();
-    if (email && email.value !== contact) {
+    const emailSame = account.phone ? samePhone(email, contact) : Boolean(email) && email.value === contact;
+    if (email && !emailSame) {
       await setInput(email, contact);
       filled = true;
     }
     const mobile = account.phone ? mobileNumberInput() : null;
-    if (mobile && mobile.value !== contact) {
+    if (mobile && !samePhone(mobile, contact)) {
       await setInput(mobile, contact);
       filled = true;
     }
+    if (account.phone && await selectCountry(account)) filled = true;
     if (!account.phone) {
       const emailConfirm = visibleNamed("input[name='reg_email_confirmation__']");
       if (emailConfirm && emailConfirm.value !== contact) {
@@ -561,7 +625,13 @@
       [account.phone ? mobileNumberInput() : null, String(account.phone || "")],
       [passwordInput(), account.password],
     ];
-    return checks.some(([element, value]) => element && visible(element) && String(element.value || "") !== String(value));
+    return checks.some(([element, value]) => {
+      if (!element || !visible(element)) return false;
+      if (account.phone && (element === mobileNumberInput() || element === emailInput())) {
+        return !samePhone(element, value);
+      }
+      return String(element.value || "") !== String(value);
+    });
   };
 
   const PAGE_CHECK_MS = 5000;

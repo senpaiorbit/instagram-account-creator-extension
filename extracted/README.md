@@ -251,7 +251,9 @@ Facebook account details (first name, last name and password) always come from
 
 - **Mobile number (default)** — choose the **Number bot** and **Number country**.
   The bot's **GET NUMBER** menu supplies the country and number. Default country
-  is **United Kingdom +44**.
+  is **United Kingdom +44**. The extension strips the copy icon and the trailing
+  `V3`/`V4` version marker from buttons such as `📋 +447559500675 V3`, fills the
+  country selector, and puts the clean phone number into Facebook.
 - **Email / mail service** — choose the mail service from the restored
   **Mail service** dropdown. The extension creates a mailbox and reads the code
   from it.
@@ -259,10 +261,12 @@ Facebook account details (first name, last name and password) always come from
 No proxy is used. The Facebook page opens while the number is being fetched, so
 the signup page is ready immediately after the number arrives.
 
-The SMS code is read from the number bot automatically. After the account is
-created, the extension switches back to **@EasyIncomeX0Bot** to send the UID,
-cookie and finish the task. If that old task session has expired, the created
-account is still saved.
+The SMS code is read from the number bot automatically. The reader scans the
+whole bot session, so an OTP that arrives while the number is being selected is
+not missed. It accepts 4–8 digit codes with or without the word "code", and
+reads OTP buttons such as `🔑 61848`. After the account is created, the extension
+switches back to **@EasyIncomeX0Bot** to send the UID, cookie and finish the
+task. If that old task session has expired, the created account is still saved.
 
 ### Instagram cookie format
 
@@ -376,6 +380,7 @@ bridge directly from the service worker.
 | `test_page_error_restart.py` | Unknown page error visible for 10s restarts the flow (5 checks) |
 | `test_profile_human_wall.py` | 5-second checker restarts on the profile human wall (4 checks) |
 | `test_facebook_flow.py` | Facebook mobile/desktop signup, page-based fallback, date/error recovery, terms/save prompts, real-style confirmation page, mobile cookie handling, stuck-signup repair/restart and floating log (20–26 checks) |
+| `test_facebook_number_flow.py` | Number-bot button parsing (`📋 +447559500675 V3`), country selector, phone copied into Facebook, 5-digit SMS OTP from a message/button, and full task completion (8 checks) |
 | `test_facebook_live_smoke.py` | Real Facebook `/reg` DOM: fills name, birthday, gender, email and password; blocks every POST so no account is created; `FB_LIVE_RETRY=1` proves a stuck page reloads `/reg` and retries the whole signup (16–18 checks) |
 | `test_facebook_live_finish.py` | Optional live profile: reads real `c_user`/`xs`, sends the exact UID and full cookie through the bot protocol against a local mock, and completes `Ok, done` (7 checks) |
 

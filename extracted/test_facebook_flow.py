@@ -600,6 +600,7 @@ async def main():
         check("cancel label", (await popup.locator("#backendCancel").inner_text()).strip() == "❌ Cancel")
         check("balance label", (await popup.locator("#backendBalance").inner_text()).strip() == "💰 Balance")
         check("Facebook mail defaults to mail.cx", await popup.locator("#fbMailProvider").input_value() == "mailcx")
+        await popup.locator("#fbContactMode").select_option("mail")
         await popup.locator("#fbMailProvider").select_option("tempmail")
 
         fbpage = await ctx.new_page()
