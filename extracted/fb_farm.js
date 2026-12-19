@@ -1,11 +1,10 @@
 /**
  * Facebook OTP farm worker.
  *
- * Runs one Facebook signup page per window. The background worker supplies a
- * generated identity, then one number from the current three-number batch.
- * This script stops at the confirmation-code step: it never submits an account
- * for review. When the background gets any OTP it resets the windows and asks
- * for a new batch.
+ * Drives the mobile Facebook signup wizard up to the SMS confirmation screen.
+ * The background worker supplies a generated identity and one number from the
+ * current three-number batch. The worker stops at the code screen; the
+ * background resets all windows after the first OTP or the batch timeout.
  */
 (() => {
   const Shared = window.IGShared;
@@ -66,10 +65,13 @@
 
   const contactInput = () =>
     visibleNamed("input[name='reg_email__']") ||
-    inputByLabel(/mobile number|phone number|email address|email/i) ||
-    visibleNamed("input[type='tel']");
+    visibleNamed("input[type='tel']") ||
+    inputByLabel(/mobile number|phone number|email address|email/i);
 
   const dateInput = () => $$("input[type='date']").find(visible) || null;
+
+  const birthdayInput = () => $$("input").find((input) => visible(input) &&
+    /birthday|date of birth|birth date|\bdob\b|mm\/dd\/yyyy|dd\/mm\/yyyy/i.test(inputHint(input))) || null;
 
   const birthdaySelect = (label) => $$("select").find((select) => visible(select) &&
     new RegExp(label, "i").test(
@@ -78,12 +80,29 @@
 
   const nextButton = () => buttonByText(/^(next|continue|submit|sign up|create account)$/i);
 
-  const confirmationPage = () =>
-    /confirmemail|confirm_email|confirmation/i.test(location.pathname + location.search) ||
-    /enter the confirmation code|confirmation code/i.test(pageText());
+  const pageKind = () => {
+    const text = pageText();
+    if (/enter the confirmation code|confirmation code/i.test(text)) return "code";
+    if (/confirm your (?:mobile|phone) number|choose how you want to confirm/i.test(text)) return "confirm";
+    if (/save your login info/i.test(text)) return "save";
+    if (/agree to facebook.s terms|terms and policies/i.test(text)) return "terms";
+    if (/create a password/i.test(text)) return "password";
+    if (/what.s your mobile number|enter a mobile number/i.test(text)) return "phone";
+    if (/what.s your gender/i.test(text)) return "gender";
+    if (/what.s your (?:date of birth|birthday)|choose your date of birth/i.test(text)) return "birthday";
+    if (/what.s your name/i.test(text)) return "name";
+    if (/get started on facebook|get started with a meta account/i.test(text)) return "home";
+    if (firstInput() || lastInput()) return "form";
+    return "unknown";
+  };
 
-  const mobileConfirmPage = () =>
-    /confirm your (?:mobile|phone) number|choose how you want to confirm|confirm your number/i.test(pageText());
+  const rejectionText = () => {
+    const text = pageText();
+    const match = text.match(
+      /(?:phone number|mobile number).{0,80}recently used[^.]*|recently used to verify[^.]*|try a different number|something went wrong[^.]*|please enter a valid[^.]*/i
+    );
+    return match ? match[0].trim() : "";
+  };
 
   const findCodeInput = () => {
     const named = [
@@ -94,18 +113,13 @@
     if (named) return named;
     const described = $$("input").find((input) => visible(input) && (
       /code|confirmation/i.test(inputHint(input)) ||
-      (confirmationPage() && (
-        String(input.inputMode || "").toLowerCase() === "numeric" ||
-        Number(input.maxLength) === 5 ||
-        Number(input.maxLength) === 6
-      ))
+      String(input.inputMode || "").toLowerCase() === "numeric" ||
+      Number(input.maxLength) === 5 ||
+      Number(input.maxLength) === 6
     ));
     if (described) return described;
-    if (confirmationPage()) {
-      return $$("input").find((input) => visible(input) &&
-        !/hidden|password|checkbox|radio|submit|search/i.test(input.type || "")) || null;
-    }
-    return null;
+    return $$("input").find((input) => visible(input) &&
+      !/hidden|password|checkbox|radio|submit|search/i.test(input.type || "")) || null;
   };
 
   const setCodeValue = async (input, value) => {
@@ -126,9 +140,7 @@
 
   const submitCode = async (code) => {
     const value = String(code || "").trim();
-    const split = confirmationPage()
-      ? $$("input").filter((input) => visible(input) && Number(input.maxLength) === 1)
-      : [];
+    const split = $$("input").filter((input) => visible(input) && Number(input.maxLength) === 1);
     if (split.length >= value.length && value.length > 1) {
       for (let index = 0; index < value.length; index += 1) {
         await setCodeValue(split[index], value[index]);
@@ -159,7 +171,7 @@
   };
 
   const chooseSms = async () => {
-    if (!mobileConfirmPage()) return false;
+    if (pageKind() !== "confirm") return false;
     const option = smsOption();
     if (option) {
       const radio = option.matches("input[type='radio']") ? option : option.querySelector("input[type='radio']");
@@ -169,7 +181,7 @@
     const button = buttonByText(/^(continue|next|send code)$/i);
     if (button) {
       await clickElement(button);
-      await sleep(900);
+      await sleep(1100);
     }
     return true;
   };
@@ -195,16 +207,12 @@
 
   const fillBirthday = async (birthday) => {
     const { year, month, day } = birthdayParts(birthday);
-    const date = dateInput();
+    const iso = `${year}-${month}-${day}`;
+    const date = dateInput() || birthdayInput();
     if (date) {
-      await setInput(date, `${year}-${month}-${day}`);
-      return Boolean(date.value);
-    }
-    const textInput = $$("input").find((input) => visible(input) &&
-      /birthday|date of birth|birth date|\bdob\b|mm\/dd\/yyyy|dd\/mm\/yyyy/i.test(inputHint(input)));
-    if (textInput) {
-      await setInput(textInput, `${month}/${day}/${year}`);
-      return Boolean(textInput.value);
+      const type = String(date.type || "").toLowerCase();
+      await setInput(date, type === "date" ? iso : `${day}/${month}/${year}`);
+      if (String(date.value || "")) return true;
     }
     const selects = $$("select").filter(visible);
     const monthSelect = $("select[name='birthday_month']") || birthdaySelect("month") ||
@@ -223,10 +231,11 @@
   const fillGender = async (gender) => {
     const value = String(gender || "2");
     const label = value === "1" ? "Female" : "Male";
-    const radio = $$("[role='radio']").find((element) => visible(element) &&
+    const radio = $$("[role='radio'], label").find((element) => visible(element) &&
       new RegExp(`^${label}$`, "i").test(element.getAttribute("aria-label") || textOf(element)));
     if (radio) {
-      await clickElement(radio);
+      const input = radio.querySelector("input[type='radio']");
+      await clickElement(input || radio);
       return true;
     }
     const input = $(`input[name='sex'][value='${value}']`);
@@ -242,146 +251,179 @@
     return false;
   };
 
-  const countryAliases = (phone) => {
-    const value = String(phone || "");
-    if (/^\+44/.test(value)) return ["United Kingdom", "UK", "GB", "+44", "44"];
-    if (/^\+39/.test(value)) return ["Italy", "IT", "+39", "39"];
-    if (/^\+49/.test(value)) return ["Germany", "DE", "+49", "49"];
-    if (/^\+880/.test(value)) return ["Bangladesh", "BD", "+880", "880"];
-    if (/^\+224/.test(value)) return ["Guinea", "GN", "+224", "224"];
-    return [];
+  const clickNext = async (wait = 1000) => {
+    const button = nextButton();
+    if (!button) return false;
+    await clickElement(button);
+    await sleep(wait);
+    return true;
   };
 
-  const selectCountry = async (phone) => {
-    const aliases = countryAliases(phone).map((item) => item.toLowerCase());
-    if (!aliases.length) return false;
-    const selects = $$("select").filter(visible).filter((select) => {
-      const hint = [select.name, select.id, select.getAttribute("aria-label")].filter(Boolean).join(" ");
-      return /country|phone|dial/i.test(hint);
-    });
-    for (const select of selects) {
-      const match = [...select.options].find((option) => {
-        const text = String(option.textContent || "").toLowerCase();
-        const value = String(option.value || "").toLowerCase();
-        return aliases.some((alias) => text === alias || value === alias ||
-          text.includes(alias) || value.includes(alias));
-      });
-      if (match) {
-        await setSelect(select, match.value);
-        return true;
-      }
-    }
-    return false;
+  const clickGetStarted = async () => {
+    const button = buttonByText(/^(get started|create new account|sign up)$/i);
+    if (!button) return false;
+    await clickElement(button);
+    await sleep(1200);
+    return true;
   };
 
-  const dismissConsent = async () => {
-    const button = buttonByText(/^(allow all cookies|only allow essential cookies|accept all|accept)$/i);
-    if (button) {
-      await clickElement(button);
-      await sleep(600);
-    }
-  };
-
-  const ensureSignup = async () => {
-    if (!/facebook\.com$/i.test(location.hostname)) return false;
-    if (firstInput()) return true;
-    const start = buttonByText(/^(get started|create new account)$/i);
-    if (start) {
-      await clickElement(start);
-      await sleep(700);
-    }
-    if (firstInput()) return true;
-    if (!/\/reg|\/r\.php|\/ig\/login_via\/app/i.test(location.pathname + location.search)) {
-      location.href = FB_SIGNUP;
-      await sleep(1500);
-    }
-    return Boolean(await waitFor(firstInput, 12000));
-  };
-
-  const fillDetails = async () => {
-    await dismissConsent();
-    if (!(await ensureSignup())) {
-      sendStatus("error", "Signup form did not appear");
-      return false;
-    }
-    const mobileSwitch = buttonByText(/^sign up with mobile number$/i);
-    if (mobileSwitch) {
-      await clickElement(mobileSwitch);
-      await sleep(700);
-    }
-    const account = task.account || {};
-    await setInput(firstInput(), account.firstName || "Alex");
-    await setInput(lastInput(), account.lastName || "Morgan");
-    await setInput(passwordInput(), account.password || "PanelPass19!");
+  const fillAll = async (account, phone) => {
+    const first = firstInput();
+    const last = lastInput();
+    const password = passwordInput();
+    const contact = contactInput();
+    if (first) await setInput(first, account.firstName || "Alex");
+    if (last) await setInput(last, account.lastName || "Morgan");
+    if (password) await setInput(password, account.password || "PanelPass19!");
     await fillBirthday(account.birthday);
     await fillGender(account.gender);
-    sendStatus("details", "Details filled; waiting for a number");
-    return true;
+    if (phone && contact) await setInput(contact, phone);
+    return Boolean(first || last || contact || password);
   };
 
   const fillPhone = async (phone) => {
-    task.phone = String(phone || "");
-    if (!(await ensureSignup())) {
-      sendStatus("error", "Signup form did not appear");
-      return false;
-    }
     const input = contactInput();
-    if (!input) {
-      sendStatus("error", "Mobile number field was not found");
-      return false;
-    }
-    await setInput(input, task.phone);
-    await selectCountry(task.phone);
-    const next = nextButton();
-    if (!next) {
-      sendStatus("error", "Next button was not found");
-      return false;
-    }
-    await clickElement(next);
-    await sleep(900);
-
-    const deadline = Date.now() + 10000;
-    while (Date.now() < deadline) {
-      if (findCodeInput()) {
-        sendStatus("waiting_otp", "Number submitted; waiting for OTP");
-        return true;
-      }
-      if (await chooseSms()) {
-        await sleep(900);
-        continue;
-      }
-      if (findCodeInput()) {
-        sendStatus("waiting_otp", "Number submitted; waiting for OTP");
-        return true;
-      }
-      const error = pageText().match(/something went wrong[^.]*|please enter a valid[^.]*|try again[^.]*/i);
-      if (error) {
-        sendStatus("error", error[0]);
-        return false;
-      }
-      await sleep(500);
-    }
-    sendStatus("waiting_otp", "Number submitted; waiting for OTP");
+    if (!input) return false;
+    await setInput(input, phone);
     return true;
   };
 
+  const clickNotNow = async () => {
+    const button = buttonByText(/^not now$/i);
+    if (!button) return false;
+    await clickElement(button);
+    await sleep(900);
+    return true;
+  };
+
+  const agreeTerms = async () => {
+    const button = buttonByText(/^(i agree|agree|accept)$/i);
+    if (!button) return false;
+    await clickElement(button);
+    await sleep(1200);
+    return true;
+  };
+
+  const drive = async (account, phone) => {
+    task.account = account || task.account || {};
+    if (phone) task.phone = String(phone);
+    for (let step = 0; step < 20; step += 1) {
+      await sleep(350);
+      const error = rejectionText();
+      if (error) {
+        sendStatus("error", error);
+        return false;
+      }
+      const kind = pageKind();
+      if (kind === "home") {
+        if (!(await clickGetStarted())) await sleep(500);
+        continue;
+      }
+      if (kind === "name") {
+        if (firstInput()) await setInput(firstInput(), task.account.firstName || "Alex");
+        if (lastInput()) await setInput(lastInput(), task.account.lastName || "Morgan");
+        if (!(await clickNext())) {
+          sendStatus("error", "Name page did not have a Next button");
+          return false;
+        }
+        continue;
+      }
+      if (kind === "birthday") {
+        await fillBirthday(task.account.birthday);
+        if (!(await clickNext())) {
+          sendStatus("error", "Birthday page did not have a Next button");
+          return false;
+        }
+        continue;
+      }
+      if (kind === "gender") {
+        await fillGender(task.account.gender);
+        if (!(await clickNext())) {
+          sendStatus("error", "Gender page did not have a Next button");
+          return false;
+        }
+        continue;
+      }
+      if (kind === "form") {
+        await fillAll(task.account, phone || "");
+        if (!task.phone) {
+          sendStatus("details", "Details filled; waiting for a number");
+          return true;
+        }
+        if (!(await clickNext())) {
+          sendStatus("error", "Signup page did not have a Next button");
+          return false;
+        }
+        continue;
+      }
+      if (kind === "phone") {
+        if (!task.phone) {
+          sendStatus("details", "Details filled; waiting for a number");
+          return true;
+        }
+        if (!(await fillPhone(task.phone))) {
+          sendStatus("error", "Mobile number field was not found");
+          return false;
+        }
+        if (!(await clickNext())) {
+          sendStatus("error", "Mobile number page did not have a Next button");
+          return false;
+        }
+        continue;
+      }
+      if (kind === "password") {
+        const password = passwordInput();
+        if (password) await setInput(password, task.account.password || "PanelPass19!");
+        if (!(await clickNext())) {
+          sendStatus("error", "Password page did not have a Next button");
+          return false;
+        }
+        continue;
+      }
+      if (kind === "save") {
+        if (!(await clickNotNow())) await clickNext();
+        continue;
+      }
+      if (kind === "terms") {
+        if (!(await agreeTerms())) await clickNext();
+        continue;
+      }
+      if (kind === "confirm") {
+        await chooseSms();
+        continue;
+      }
+      if (kind === "code") {
+        sendStatus("waiting_otp", "Number submitted; waiting for OTP");
+        return true;
+      }
+      if (kind === "unknown") {
+        if (await clickNext(900)) continue;
+        await sleep(700);
+        continue;
+      }
+    }
+    sendStatus("error", "Could not reach the confirmation-code page");
+    return false;
+  };
+
   const resendCode = async () => {
-    const button = buttonByText(/didn.t receive|resend|send again|send new code|try another way/i);
-    if (!button) {
+    const trigger = buttonByText(/didn.t receive|resend|send again|send new code|try another way/i);
+    if (!trigger) {
       sendStatus("waiting_otp", "Waiting for OTP; resend button not found");
       return false;
     }
-    await clickElement(button);
+    await clickElement(trigger);
     await sleep(700);
-    const sms = buttonByText(/send code via sms|send code by sms|send.*\bsms\b/i);
+    const sms = buttonByText(/resend code to sms|resend.*\bsms\b|send code via sms|send code by sms|send.*\bsms\b/i);
     if (sms) {
       await clickElement(sms);
-      await sleep(500);
-    }
-    const confirm = buttonByText(/^(send|resend|send code|send new code)$/i);
-    if (confirm) {
-      await clickElement(confirm);
-      await sleep(500);
+      await sleep(700);
+    } else {
+      const confirm = buttonByText(/^(send|resend|send code|send new code)$/i);
+      if (confirm) {
+        await clickElement(confirm);
+        await sleep(500);
+      }
     }
     sendStatus("waiting_otp", "Resend requested");
     return true;
@@ -394,10 +436,15 @@
       return false;
     }
     await submitCode(task.code);
-    await sleep(900);
+    await sleep(1200);
     if (!findCodeInput()) {
       sendStatus("verified", "OTP accepted");
       return true;
+    }
+    const error = rejectionText();
+    if (error) {
+      sendStatus("error", error);
+      return false;
     }
     sendStatus("waiting_otp", "Code submitted; waiting for page");
     return false;
@@ -406,6 +453,7 @@
   const reset = async () => {
     task.phone = "";
     task.code = "";
+    task.stage = "resetting";
     sendStatus("resetting", "Returning to signup");
     location.href = FB_SIGNUP;
     return true;
@@ -413,17 +461,18 @@
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!message || !String(message.action || "").startsWith("fbFarm")) return false;
-    if (message.action === "fbFarmFill") {
+    if (message.action === "fbFarmPrepare") {
       task.index = Number(message.index) || 0;
       task.account = message.account || null;
-      fillDetails()
+      task.phone = "";
+      drive(task.account, "")
         .then((ok) => sendResponse({ ok, stage: task.stage }))
         .catch((error) => sendResponse({ ok: false, error: error.message || String(error) }));
       return true;
     }
     if (message.action === "fbFarmPhone") {
       task.index = Number(message.index) || task.index;
-      fillPhone(message.phone)
+      drive(task.account, message.phone)
         .then((ok) => sendResponse({ ok, stage: task.stage }))
         .catch((error) => sendResponse({ ok: false, error: error.message || String(error) }));
       return true;

@@ -246,26 +246,39 @@ page does not advance, the page checker retries the whole signup from `/reg`.
 ## Facebook OTP loop (three windows)
 
 The **Facebook → OTP loop** card is a separate, long-running flow for
-**@EARNOTPPANELBOT**. It does not create or submit an account for review.
+**@EARNOTPPANELBOT**. It only needs to receive the OTP; it does not create or
+submit an account for review.
 
-1. Opens **three Facebook signup windows** and fills each one with a generated
-   name, password, birthday and gender. The details are ordinary-looking values,
-   not a repeated template.
-2. Sends **GET NUMBER** once, picks a random country from the bot menu, and uses
-   the three numbers assigned in that one batch — one number per window.
-3. Submits each number, selects **Send code via SMS**, and waits on the
-   confirmation-code page.
-4. Clicks **Resend again** in every window every **10 seconds** while the batch is
-   waiting.
-5. The first OTP that arrives is entered in the matching window, then **all
-   three windows are returned to `/reg`** and a new random-country batch is
-   requested. No account is created.
-6. If no OTP arrives within **90 seconds**, all three windows are reset and a new
+The extension drives the same mobile wizard shown in the panel screenshots:
+
+1. Opens **three mobile Facebook signup windows** and fills each one with a
+   generated name, password, birthday and gender.
+2. Fills **What's your name? → What's your birthday? → What's your gender?**
+   and stops on **What's your mobile number?** before asking the bot for a batch.
+3. Sends **/start**, picks a random country from the country menu, and uses the
+   three numbers assigned by that one selection — one number per window.
+4. Sends **STATUS** and reads the `📩 OTPs on these numbers` count and the
+   `☎️` number list. The status reply verifies which numbers are active for the
+   batch. It is checked again every 30 seconds while waiting.
+5. Submits each number, fills the password, chooses **Not now** on the save-login
+   page, accepts the terms, selects **Send code via SMS**, and waits on
+   **Enter the confirmation code**.
+6. Presses **I didn't receive the code**, then **Resend code to SMS** in every
+   window every **10 seconds**.
+7. The first OTP that arrives is entered in the matching window, then **all
+   three windows are reset to the mobile signup page** and a new random-country
+   batch is requested. No account is created.
+8. If no OTP arrives within **90 seconds**, all three windows are reset and a new
    three-number batch is requested. The loop continues until **Stop**.
 
+The three farm tabs use a mobile Chrome user agent, so Facebook serves the
+mobile wizard (`Get started → name → birthday → gender → mobile → password →
+save login → terms → SMS confirmation → code`).
+
 The panel shows the batch country, countdown, each window's generated identity,
-assigned number, and live stage. **Stop** ends the backend session; **Force
-reset** on the existing Facebook card is still available for a hard cleanup.
+assigned number, and live stage. **Stop** ends the backend session and closes the
+farm windows.
+
 
 ## Facebook contact mode
 

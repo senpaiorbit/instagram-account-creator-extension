@@ -81,7 +81,15 @@ class B:
 
     def reply(self, text):
         if text == "/start":
-            self.add("FB OTP PANEL menu", [["GET NUMBER"], ["Change Country"], ["OTP GROUP"]])
+            self.add("🌍 Select your country:", [["Germany V1 +49 (1708) +0.002 USD"], ["Italy V1 +39 (4060) +0.002 USD"]])
+            return
+        if text == "STATUS":
+            numbers = PHONES if self.batch <= 1 else PHONES_2
+            lines = ["FB OTP PANEL ✨:", "📩 YOUR STATUS", ""]
+            for number in numbers:
+                lines += ["🇩🇪 Germany V1", "☎️ " + number, "⏳ 23m 21s left · 💰 0.002 USD", "⏳ waiting for OTP…", ""]
+            lines += ["💵 Balance: 0.01 USD", "📩 OTPs on these numbers: 0"]
+            self.add("\n".join(lines), [["🔄 Change Number"], ["🌍 Change Country"]])
             return
         if text == "GET NUMBER":
             self.add("Choose country", [["Germany V1"], ["Italy V1"]])
