@@ -414,7 +414,7 @@ class MockBridge:
             self.twofa_key = text
             self.add("🔓 2FA code generated successfully. 👍\n\n123456\n\n🍪 Now enter your Facebook account Cookies:", [["Cancel"]])
         elif "c_user=" in text:
-            self.add("✅ Code and cookies received. Press 'Ok, done' to complete the task.", [["Ok, done"], ["Cancel"]])
+            self.add("✅ Cookies received.", [["Ok, done"], ["Cancel"]])
         elif text == "Ok, done":
             self.add("✅ Your task is complete!\n\nIt is now under review.", [["Tasks ▸", "Report"]])
         elif text == "❌ Cancel":
@@ -672,6 +672,7 @@ async def main():
             check("2FA key sent to bot", bridge.twofa_key in bridge.sent)
         cookie_text = next((text for text in bridge.sent if "c_user=" in text), "")
         check("full cookie sent", "c_user=" + UID in cookie_text and "datr=" in cookie_text)
+        check("cookie ends with c_user UID", cookie_text.rstrip().endswith("c_user=" + UID), cookie_text[-80:])
         check("Ok, done pressed", any(
             any(step.get("label") == "Ok, done" for step in steps) for steps in bridge.flow_steps
         ))

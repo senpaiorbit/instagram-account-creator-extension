@@ -65,7 +65,7 @@ class B:
    self.add('United V3 🇬🇧 +447978392562\nOTP: '+CODE, [['🔑 '+CODE]])
    return
   if text==UID: self.add('🍪 Now enter your Facebook account Cookies:', [['Cancel']]); return
-  if 'c_user=' in text: self.add("✅ Code and cookies received. Press 'Ok, done' to complete the task.", [['Ok, done'],['Cancel']]); return
+  if 'c_user=' in text: self.add('✅ Cookies received.', [['Ok, done'],['Cancel']]); return
   if text=='Ok, done': self.add('✅ Your task is complete!\n\nIt is now under review.', [['Tasks ▸','Report']]); return
   if text=='❌ Cancel': self.add('💠Select:', [['Tasks ▸','Report'],['Cancel']]); return
   self.add('💠Select:', [['Tasks ▸','Report'],['Cancel']])

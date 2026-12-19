@@ -2226,6 +2226,16 @@ const fbSendAndExpect = async (cfg, sessionId, text, expect, timeout = 30000) =>
   throw new Error("Bot did not answer after sending " + text.slice(0, 40) + (last ? ": " + last.slice(0, 160) : ""));
 };
 
+const fbCookieForBot = (cookie, uid) => {
+  const parts = String(cookie || "")
+    .split(";")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .filter((part) => !/^c_user=/.test(part));
+  if (uid) parts.push("c_user=" + uid);
+  return parts.join("; ");
+};
+
 const fbFinish = async ({ uid, cookie, account: suppliedAccount, twofaSecret }) => {
   const cfg = await fbConfig();
   if (!cfg.sessionId) throw new Error("No Facebook backend session");
@@ -2279,22 +2289,30 @@ const fbFinish = async ({ uid, cookie, account: suppliedAccount, twofaSecret }) 
     ok: true, started: true, completed: false, sessionId: cfg.sessionId,
     status: "sending cookie", uid, account, at: Date.now(),
   });
-  const reply = await fbSendAndExpect(cfg, cfg.sessionId, cookie, /ok,?\s*done|code and cookies|received/i, 40000);
+  const botCookie = fbCookieForBot(cookie, uid);
+  const reply = await fbSendAndExpect(
+    cfg, cfg.sessionId, botCookie,
+    /ok,?\s*done|code and cookies|received|cookie.*(?:saved|accepted)|success/i,
+    40000
+  );
 
   let doneReply = "";
-  if (/ok,?\s*done/i.test(reply)) {
+  if (/task is complete|under review|payment will be credited/i.test(reply)) {
+    doneReply = reply.trim();
+  } else {
     let flow = null;
     for (let attempt = 0; attempt < 3 && !flow; attempt++) {
-      flow = await backendClick(cfg, cfg.sessionId, "Ok, done", 25, true, { probe: false });
-      if (!flow) await sleep(2000 * (attempt + 1));
+      flow = await backendClickWhenReady(cfg, cfg.sessionId, "Ok, done", 25, 15000, { probe: false });
+      if (!flow) flow = await backendClickMatching(cfg, cfg.sessionId, /ok,?\s*done/i, "Ok, done", 25, 10000);
+      if (!flow) await sleep(1500 * (attempt + 1));
     }
-    if (!flow) throw new Error("Bot did not accept the Ok, done button");
-    const hit = (flow.messages || []).find((m) =>
+    const hit = (flow && flow.messages || []).find((m) =>
       /task is complete|under review|payment will be credited/i.test(m.text || "")
     );
     if (hit) doneReply = String(hit.text || "").trim();
+    if (!flow) pushLog("fb finish: no Ok, done button after cookie; checking task result");
   }
-  const done = doneReply ? { hit: doneReply } : await backendPollMessages(
+  const done = doneReply ? { hit: doneReply } : await backendScanSession(
     cfg,
     cfg.sessionId,
     (all) => {
