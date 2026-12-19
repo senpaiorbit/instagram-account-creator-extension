@@ -129,6 +129,17 @@ class FacebookOTPFarm:
         except Exception:
             return False
 
+    async def _wait_role(self, page, pattern: str, timeout: int = 15000) -> bool:
+        deadline = time.monotonic() + timeout / 1000
+        while time.monotonic() < deadline:
+            try:
+                if await page.get_by_role("button", name=re.compile(pattern, re.I)).count():
+                    return True
+            except Exception:
+                pass
+            await asyncio.sleep(0.3)
+        return False
+
     async def _next(self, page) -> bool:
         return await self._click(page, r"^(next|continue)$")
 
@@ -168,12 +179,12 @@ class FacebookOTPFarm:
         await page.locator('input[type="password"]').first.fill(data["password"])
         await self._next(page)
 
-        if await self._wait(page, 'button:has-text("Not now")', 12000):
+        if await self._wait_role(page, r'^not now$', 12000):
             await self._click(page, r"^not now$")
         else:
             await self._next(page)
 
-        if await self._wait(page, 'button:has-text("I agree")', 15000):
+        if await self._wait_role(page, r'^i agree$', 15000):
             await self._click(page, r"^i agree$")
         else:
             await self._next(page)
@@ -192,7 +203,7 @@ class FacebookOTPFarm:
 
     async def resend(self, page) -> None:
         if await self._click(page, r"didn.t receive"):
-            await self._wait(page, 'button:has-text("Resend code to SMS")', 5000)
+            await self._wait_role(page, r'^resend code to sms$', 5000)
             await self._click(page, r"^resend code to sms$")
 
     async def run(self) -> None:
