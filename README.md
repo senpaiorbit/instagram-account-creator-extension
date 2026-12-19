@@ -66,6 +66,9 @@ The bot implements the signup flow in Playwright and automatically restarts Ligh
 
 ### Commands
 
+- `/otp` — receive Facebook SMS OTPs with three mobile Playwright windows
+- `/otpstop` — stop the OTP farm
+- `/otpstatus` — show the current OTP batch
 - `/create` — create one account and set up 2FA
 - `/loop [count]` — create accounts continuously until `/stop` (or for `count` accounts)
 - `/open` — open the Instagram signup page
