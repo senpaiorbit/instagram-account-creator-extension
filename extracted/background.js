@@ -2669,11 +2669,7 @@ const fbFarmGetNumbers = async (cfg, sessionId) => {
   let numbers = numberScan.hit || [];
 
   const status = await fbFarmStatus(cfg, sessionId);
-  const statusMatches = status.numbers.filter((number) => numbers.some((item) =>
-    String(item).replace(/\D/g, "") === String(number).replace(/\D/g, "")
-  ));
-  if (status.numbers.length >= FB_FARM_WINDOWS &&
-      (!numbers.length || statusMatches.length >= FB_FARM_WINDOWS)) {
+  if (status.numbers.length >= FB_FARM_WINDOWS) {
     numbers = status.numbers.slice(0, FB_FARM_WINDOWS);
   }
   if (numbers.length < FB_FARM_WINDOWS) {
