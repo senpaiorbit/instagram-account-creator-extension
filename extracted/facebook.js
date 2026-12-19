@@ -752,10 +752,49 @@
     return "wait";
   };
 
+  const smsOptionText = (value) => /send code via sms|send code by sms|send.*\bsms\b|\bsms\b.*code/i.test(value);
+
+  const smsConfirmOption = () => {
+    const direct = $$("[role='radio'], label, button, [role='button']").filter(visible);
+    for (const element of direct) {
+      const hint = [textOf(element), element.getAttribute("aria-label"), element.value]
+        .filter(Boolean).join(" ");
+      if (smsOptionText(hint)) return element;
+    }
+    for (const input of $$("input[type='radio']").filter(visible)) {
+      const parent = input.closest("label, [role='radio']");
+      const hint = [
+        input.getAttribute("aria-label"), input.value, parent ? textOf(parent) : "",
+      ].filter(Boolean).join(" ");
+      if (smsOptionText(hint)) return input;
+    }
+    // Some mobile builds render the choices as plain divs/spans.
+    return $$("div, span, p").filter(visible)
+      .filter((element) => smsOptionText(textOf(element)))
+      .sort((a, b) => textOf(a).length - textOf(b).length)[0] || null;
+  };
+
+  const chooseSmsConfirmation = async () => {
+    if (!/confirm your (?:mobile|phone) number|choose how you want to confirm|confirm your number/i.test(pageText())) return false;
+    const sms = smsConfirmOption();
+    if (!sms) return false;
+    log("Facebook confirmation: selecting Send code via SMS");
+    const radio = sms.matches("input[type='radio']") ? sms : sms.querySelector("input[type='radio']");
+    await clickElement(radio || sms);
+    await sleep(500);
+    const button = buttonByText(/^(continue|next|send code)$/i);
+    if (button) {
+      await clickElement(button);
+      await sleep(1000);
+    }
+    return true;
+  };
+
   const actOnPage = async (account) => {
     const state = pageFacts();
     log("Facebook page: " + pageLabel(state));
 
+    if (await chooseSmsConfirmation()) return "retry";
     if (state.code && !state.birthday) return "code";
     if (state.error) return await handlePageError(account, state.error);
     if (state.mobile) {

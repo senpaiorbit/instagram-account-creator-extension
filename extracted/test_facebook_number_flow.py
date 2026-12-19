@@ -29,17 +29,34 @@ HTML='''<!doctype html><html><head><title>Facebook</title></head><body>
 <input aria-label="Password" type="password">
 <div role="button" id="submit">Next</div>
 </form>
+<div id="confirmStep" style="display:none">
+<h1>Confirm your mobile number</h1>
+<p>Choose how you want to confirm that +447559500675 belongs to you.</p>
+<div role="radio" aria-checked="true" id="whatsappOption">Send code via WhatsApp</div>
+<div role="radio" aria-checked="false" id="smsOption">Send code via SMS</div>
+<button id="confirmContinue">Continue</button>
+</div>
 <div id="codeStep" style="display:none"><h1>Enter the confirmation code</h1>
 <input name="email_confirmation_code" inputmode="numeric" maxlength="6"><button id="continue">Continue</button></div>
 <div id="done" style="display:none"><h1>Welcome to Facebook</h1></div>
 <script>
-window.__phone=''; window.__code=''; window.__country=''; window.__submitted=false; window.__error='';
+window.__phone=''; window.__code=''; window.__country=''; window.__submitted=false; window.__smsChosen=false; window.__error='';
 const phone=document.querySelector('input[aria-label="Mobile number or email"]');
 document.getElementById('submit').onclick=()=>{
  window.__phone=phone.value; window.__country=document.querySelector('select[aria-label=\"Country code\"]').value; window.__submitted=true;
  if(!/^\\+?447559500675$/.test(phone.value)){ window.__error='bad phone '+phone.value; return; }
  if(window.__country!=='GB'){ window.__error='bad country '+window.__country; return; }
  document.getElementById('form').style.display='none';
+ document.getElementById('confirmStep').style.display='block';
+};
+document.getElementById('smsOption').onclick=()=>{
+ window.__smsChosen=true;
+ document.getElementById('whatsappOption').setAttribute('aria-checked','false');
+ document.getElementById('smsOption').setAttribute('aria-checked','true');
+};
+document.getElementById('confirmContinue').onclick=()=>{
+ if(!window.__smsChosen){ window.__error='whatsapp selected'; return; }
+ document.getElementById('confirmStep').style.display='none';
  document.getElementById('codeStep').style.display='block';
 };
 document.getElementById('continue').onclick=()=>{
@@ -129,9 +146,10 @@ async def main():
    if st and st.get('status') in ('completed','cancelled','error'): break
    await pop.wait_for_timeout(500)
   last=await pop.evaluate("async()=> (await chrome.storage.local.get(['fb_last'])).fb_last || {}")
-  state=await page.evaluate("() => ({phone:window.__phone,code:window.__code,country:window.__country,err:window.__error,submitted:window.__submitted})")
+  state=await page.evaluate("() => ({phone:window.__phone,code:window.__code,country:window.__country,sms:window.__smsChosen,err:window.__error,submitted:window.__submitted})")
   check('phone copied into Facebook', state['phone'].replace(' ','')==PHONE, str(state))
   check('country selector set to GB', state['country']=='GB', str(state))
+  check('SMS confirmation chosen', state['sms'] is True, str(state))
   check('OTP received and filled', state['code']==CODE, str(state))
   check('Facebook form accepted the values', not state['err'], str(state))
   check('Facebook task completes', last.get('status')=='completed', str(last)[:300])
