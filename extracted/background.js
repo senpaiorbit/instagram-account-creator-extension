@@ -2398,6 +2398,408 @@ const facebookCookies = async () => {
   };
 };
 
+
+/* ------------------------------------------------------------------ *
+ * Facebook OTP farm
+ *
+ * Three independent signup windows share one number batch. The bot assigns
+ * three numbers at once; each window gets one. The first OTP ends the batch:
+ * the windows are reset to /reg and a new random country batch is requested.
+ * No account is submitted for review.
+ * ------------------------------------------------------------------ */
+
+const FB_FARM_WINDOWS = 3;
+const FB_FARM_OTP_MS = 90000;
+const FB_FARM_RESEND_MS = 10000;
+const FB_FARM_KEY = "fb_farm_last";
+const FB_FARM_FIRST = [
+  "Alex", "Mia", "Noah", "Sofia", "Liam", "Emma", "Ethan", "Ava",
+  "Lucas", "Chloe", "Daniel", "Nora", "Oliver", "Ella", "James", "Lily",
+];
+const FB_FARM_LAST = [
+  "Morgan", "Reed", "Bennett", "Carter", "Hayes", "Brooks", "Parker", "Cole",
+  "Foster", "Sullivan", "Price", "Bailey", "Turner", "Ward", "Bell", "Ross",
+];
+let fbFarmState = null;
+let fbFarmToken = 0;
+const fbFarmSeen = new Set();
+
+const fbFarmPick = (items) => items[Math.floor(Math.random() * items.length)];
+
+const fbFarmAccount = () => {
+  const firstName = fbFarmPick(FB_FARM_FIRST);
+  const lastName = fbFarmPick(FB_FARM_LAST);
+  const year = 1987 + Math.floor(Math.random() * 16);
+  const month = String(1 + Math.floor(Math.random() * 12)).padStart(2, "0");
+  const day = String(1 + Math.floor(Math.random() * 27)).padStart(2, "0");
+  return {
+    firstName,
+    lastName,
+    password: firstName + String(1000 + Math.floor(Math.random() * 9000)) + "!",
+    birthday: year + "-" + month + "-" + day,
+    gender: Math.random() < 0.5 ? "1" : "2",
+  };
+};
+
+const fbFarmSnapshot = () => {
+  if (!fbFarmState) return null;
+  return {
+    ...fbFarmState,
+    windows: (fbFarmState.windows || []).map((window) => ({ ...window })),
+    logs: (fbFarmState.logs || []).slice(-80),
+  };
+};
+
+const fbFarmPublish = async () => {
+  const state = fbFarmSnapshot();
+  if (!state) return;
+  await chrome.storage.local.set({ [FB_FARM_KEY]: state }).catch(() => {});
+  chrome.runtime.sendMessage({ action: "fb.farm.updated", state }).catch(() => {});
+};
+
+const fbFarmLog = async (message) => {
+  if (!fbFarmState) return;
+  const line = new Date().toLocaleTimeString() + "  " + message;
+  fbFarmState.logs = (fbFarmState.logs || []).concat(line).slice(-80);
+  pushLog("[farm] " + message);
+  await fbFarmPublish();
+};
+
+const fbFarmSetWindow = async (index, patch) => {
+  if (!fbFarmState || !fbFarmState.windows || !fbFarmState.windows[index]) return;
+  fbFarmState.windows[index] = { ...fbFarmState.windows[index], ...patch };
+  await fbFarmPublish();
+};
+
+const fbFarmCloseWindows = async (windows) => {
+  for (const window of windows || []) {
+    try {
+      if (window.windowId) await chrome.windows.remove(window.windowId);
+      else if (window.tabId) await chrome.tabs.remove(window.tabId);
+    } catch (e) {}
+  }
+};
+
+const fbFarmOpenWindows = async () => {
+  const windows = [];
+  for (let index = 0; index < FB_FARM_WINDOWS; index += 1) {
+    let tab = null;
+    let windowId = null;
+    try {
+      const created = await chrome.windows.create({
+        url: FB_SIGNUP_URL,
+        type: "popup",
+        width: 480,
+        height: 900,
+        focused: index === 0,
+      });
+      windowId = created && created.id;
+      tab = created && created.tabs && created.tabs[0];
+    } catch (e) {}
+    if (!tab || !tab.id) {
+      tab = await chrome.tabs.create({ url: FB_SIGNUP_URL, active: index === 0 });
+      windowId = null;
+    }
+    if (!tab || !tab.id) throw new Error("Could not open Facebook window " + (index + 1));
+    windows.push({ index, tabId: tab.id, windowId, stage: "opening", message: "Opening signup" });
+  }
+  return windows;
+};
+
+const fbFarmSendTab = async (tabId, payload, attempts = 80) => {
+  let last = "";
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      const response = await chrome.tabs.sendMessage(tabId, payload);
+      if (response) return response;
+    } catch (e) {
+      last = e.message || String(e);
+    }
+    await sleep(400);
+  }
+  return { ok: false, error: "Facebook window is not ready: " + (last || "no content script") };
+};
+
+const fbFarmSendWithRetry = async (tabId, payload, attempts = 4) => {
+  let last = null;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    last = await fbFarmSendTab(tabId, payload);
+    if (last && last.ok) return last;
+    await sleep(1800);
+  }
+  return last || { ok: false, error: "Facebook window did not answer" };
+};
+
+const fbFarmButtons = (messages) => {
+  const out = [];
+  for (const message of Array.isArray(messages) ? messages : []) {
+    for (const row of message.buttons || []) {
+      for (const button of (Array.isArray(row) ? row : [row])) {
+        const label = String((button && (button.text || button.label)) || button || "").trim();
+        if (label && out.indexOf(label) < 0) out.push(label);
+      }
+    }
+  }
+  return out;
+};
+
+const fbFarmMessages = (reply) => (reply && reply.messages && reply.messages.length)
+  ? reply.messages : (reply && reply.reply ? [reply.reply] : []);
+
+const FB_FARM_COUNTRY_RE = /^(?:[^A-Za-z]*)(United|Germany|Italy|Bangladesh|Guinea|France|Spain|Netherlands|Poland|Portugal|Sweden|Norway|Denmark|Finland|Austria|Belgium|Switzerland|Ireland|Canada|Australia|India|Pakistan|Nigeria|Kenya|South Africa|Brazil|Mexico|Argentina|Turkey|Egypt|Morocco|Algeria|Tunisia|Indonesia|Philippines|Vietnam|Thailand|Malaysia|Singapore|Japan|South Korea)\b/i;
+
+const fbFarmGetNumbers = async (cfg, sessionId) => {
+  cfg.sessionId = sessionId;
+  let reply = await Bridge.click(cfg, "GET NUMBER", 12, true);
+  let messages = fbFarmMessages(reply);
+  let countries = fbFarmButtons(messages).filter((label) => FB_FARM_COUNTRY_RE.test(label));
+  if (!countries.length) {
+    await Bridge.click(cfg, "❌ Cancel", 8, true).catch(() => {});
+    await sleep(1200);
+    reply = await Bridge.click(cfg, "GET NUMBER", 12, true);
+    messages = fbFarmMessages(reply);
+    countries = fbFarmButtons(messages).filter((label) => FB_FARM_COUNTRY_RE.test(label));
+  }
+  if (!countries.length) throw new Error("The number bot did not show a country menu");
+
+  const preferred = String((await chrome.storage.local.get(["fb_farm_country"]).catch(() => ({}))).fb_farm_country || "random");
+  const country = preferred === "random"
+    ? fbFarmPick(countries)
+    : countries.find((label) => label.toLowerCase().includes(preferred.toLowerCase())) || fbFarmPick(countries);
+
+  const countryReply = await Bridge.click(cfg, country, 12, true);
+  const countryMessages = fbFarmMessages(countryReply);
+  const phones = [];
+  for (const label of fbFarmButtons(countryMessages)) {
+    if (!/\+\d{6,15}\b/.test(label)) continue;
+    const match = label.match(/(\+\d{6,15})\b/);
+    const phone = match ? match[1] : label.replace(/\D/g, "");
+    if (!phone || phones.some((item) => item.phone.replace(/\D/g, "") === phone.replace(/\D/g, ""))) continue;
+    phones.push({ phone, label });
+  }
+  if (phones.length < FB_FARM_WINDOWS) throw new Error("The number bot did not send three numbers");
+  return { country, numbers: phones.slice(0, FB_FARM_WINDOWS) };
+};
+
+const fbFarmFindOtp = async (cfg, sessionId, phones) => {
+  const found = await backendScanSession(
+    cfg,
+    sessionId,
+    (messages) => {
+      for (const message of messages.slice().reverse()) {
+        if (message.direction !== "in") continue;
+        const id = String(message.id || message.sequence || message.text || "");
+        if (fbFarmSeen.has(id)) continue;
+        const text = String(message.text || "").trim();
+        let code = "";
+        const labelled = text.match(/(?:otp|code|verification|confirmation)\D*(\d{4,8})/i);
+        if (labelled) code = labelled[1];
+        if (!code && /^\D*(\d{4,8})\D*$/.test(text)) code = text.match(/\d{4,8}/)[0];
+        if (!code) {
+          for (const label of fbFarmButtons([message])) {
+            const hit = label.match(/(?:🔑|otp|code|verification)\D*(\d{4,8})/i) ||
+              label.match(/^\D*(\d{4,8})\D*$/);
+            if (hit) { code = hit[1]; break; }
+          }
+        }
+        if (!code) continue;
+        const haystack = [text].concat(fbFarmButtons([message])).join(" ");
+        const phoneMatch = haystack.match(/\+?\d{10,15}/);
+        const phone = phoneMatch ? phoneMatch[0].replace(/\D/g, "") : "";
+        fbFarmSeen.add(id);
+        return { code, phone, id, text };
+      }
+      return null;
+    },
+    1200
+  );
+  return found.hit || null;
+};
+
+const fbFarmWindowForPhone = (phones, phone) => {
+  if (!phone) return 0;
+  const digits = String(phone).replace(/\D/g, "");
+  const index = phones.findIndex((item) => {
+    const assigned = String(item).replace(/\D/g, "");
+    return assigned === digits || assigned.endsWith(digits) || digits.endsWith(assigned);
+  });
+  return index >= 0 ? index : 0;
+};
+
+const fbFarmNewBatch = async (cfg, sessionId, state, reason) => {
+  if (!fbFarmState || !fbFarmState.active) return false;
+  await fbFarmLog("New batch: " + reason);
+  state.status = "new batch";
+  state.message = "Resetting three windows for a new number batch";
+  state.batchId = (state.batchId || 0) + 1;
+  state.country = "";
+  state.deadline = 0;
+  for (let index = 0; index < state.windows.length; index += 1) {
+    state.windows[index] = {
+      ...state.windows[index], account: fbFarmAccount(), phone: "", code: "",
+      stage: "resetting", message: "Returning to signup",
+    };
+  }
+  await fbFarmPublish();
+  await Promise.all(state.windows.map((window) =>
+    fbFarmSendTab(window.tabId, { action: "fbFarmReset" }, 3).catch(() => null)
+  ));
+  await sleep(1200);
+
+  const batch = await fbFarmGetNumbers(cfg, sessionId);
+  state.country = batch.country;
+  state.numbers = batch.numbers.map((item) => item.phone);
+  state.startedAt = Date.now();
+  state.deadline = state.startedAt + FB_FARM_OTP_MS;
+  await fbFarmLog("Assigned " + state.numbers.length + " numbers from " + batch.country);
+
+  for (let index = 0; index < state.windows.length; index += 1) {
+    const number = batch.numbers[index];
+    state.windows[index] = {
+      ...state.windows[index],
+      phone: number ? number.phone : "",
+      stage: number ? "filling" : "error",
+      message: number ? "Filling signup details" : "No number in batch",
+    };
+    if (!number) continue;
+    await fbFarmSendWithRetry(state.windows[index].tabId, {
+      action: "fbFarmFill", index, account: state.windows[index].account,
+    }, 3).catch(() => null);
+    await fbFarmSendWithRetry(state.windows[index].tabId, {
+      action: "fbFarmPhone", index, phone: number.phone, country: batch.country,
+    }, 3).catch(() => null);
+  }
+  state.status = "running";
+  state.message = "Waiting for the first OTP · resend every 10 seconds";
+  await fbFarmLog("All three windows submitted their numbers");
+  return true;
+};
+
+const fbFarmRun = async (token) => {
+  const state = fbFarmState;
+  try {
+    const cfg = await fbConfig();
+    if (cfg.sessionId) await backendCancelBotFlow(cfg, cfg.sessionId, 5000).catch(() => {});
+    await backendStopAllSessions(cfg).catch(() => {});
+    await fbClearState();
+    await fbClearSiteData();
+    cfg.sessionId = "";
+    const sessionId = await Bridge.ensureSession(cfg);
+    await Bridge.registerTemplates(cfg);
+    await chrome.storage.local.set({ fb_session: sessionId, fb_cursor: 0 });
+    const numberBot = await fbNumberBot();
+    await Bridge.setTarget(cfg, numberBot).catch(() => null);
+    await Bridge.send(cfg, { msg: "/start", type: "text", wait: 15 }).catch(() => null);
+    await Bridge.installTemplates(globalThis.BRIDGE_TEMPLATES || {}).catch(() => {});
+    if (token !== fbFarmToken || !state.active) return;
+
+    state.windows = await fbFarmOpenWindows();
+    state.status = "starting";
+    await fbFarmPublish();
+    await fbFarmNewBatch(cfg, sessionId, state, "initial");
+    state.status = "running";
+    await fbFarmPublish();
+
+    let lastResend = 0;
+    while (token === fbFarmToken && state.active) {
+      if (Date.now() >= state.deadline) {
+        try {
+          state.message = "No OTP in 90 seconds · requesting new numbers";
+          await fbFarmNewBatch(cfg, sessionId, state, "no OTP in 90 seconds");
+        } catch (error) {
+          state.status = "retrying";
+          await fbFarmLog("Batch retry: " + (error.message || error));
+          await sleep(5000);
+        }
+        lastResend = 0;
+        continue;
+      }
+      const otp = await fbFarmFindOtp(cfg, sessionId, state.numbers || []);
+      if (otp) {
+        const index = fbFarmWindowForPhone(state.numbers || [], otp.phone);
+        state.status = "otp received";
+        state.message = "OTP received · resetting all three windows";
+        await fbFarmSetWindow(index, {
+          code: otp.code, stage: "verified", message: "OTP received; restarting all windows",
+        });
+        await fbFarmLog("OTP " + otp.code + " received; restarting all windows");
+        await fbFarmLog("sending OTP " + otp.code + " to window " + (index + 1));
+        const codeResult = await fbFarmSendTab(state.windows[index].tabId, {
+          action: "fbFarmCode", code: otp.code,
+        }).catch(() => null);
+        if (codeResult && codeResult.ok) {
+          await fbFarmLog("OTP accepted in window " + (index + 1));
+        }
+        await sleep(2600);
+        try {
+          await fbFarmNewBatch(cfg, sessionId, state, "OTP received");
+        } catch (error) {
+          state.status = "retrying";
+          await fbFarmLog("Batch retry: " + (error.message || error));
+          await sleep(5000);
+        }
+        lastResend = 0;
+        continue;
+      }
+      if (Date.now() - lastResend >= FB_FARM_RESEND_MS) {
+        lastResend = Date.now();
+        for (const window of state.windows) {
+          if (window.stage === "waiting_otp" || window.stage === "filling") {
+            fbFarmSendTab(window.tabId, { action: "fbFarmResend" }).catch(() => null);
+          }
+        }
+      }
+      await sleep(1500);
+    }
+  } catch (error) {
+    if (fbFarmState) {
+      fbFarmState.active = false;
+      fbFarmState.status = "error";
+      fbFarmState.message = error.message || String(error);
+      await fbFarmLog("Stopped: " + fbFarmState.message);
+      await fbFarmPublish();
+    }
+  }
+};
+
+const fbFarmStart = async () => {
+  if (fbFarmState && fbFarmState.active) await fbFarmStop();
+  if (fbFarmState && fbFarmState.windows) await fbFarmCloseWindows(fbFarmState.windows);
+  fbFarmToken += 1;
+  const token = fbFarmToken;
+  fbFarmState = {
+    active: true,
+    status: "starting",
+    startedAt: Date.now(),
+    deadline: 0,
+    batchId: 0,
+    country: "",
+    numbers: [],
+    windows: [],
+    logs: [],
+    message: "Opening three signup windows",
+  };
+  await fbFarmPublish();
+  fbFarmRun(token).catch(() => {});
+  return { ok: true, started: true, state: fbFarmSnapshot() };
+};
+
+const fbFarmStop = async () => {
+  fbFarmToken += 1;
+  if (fbFarmState) {
+    fbFarmState.active = false;
+    fbFarmState.status = "stopped";
+    fbFarmState.message = "OTP loop stopped";
+    await fbFarmPublish();
+  }
+  try {
+    const cfg = await fbConfig();
+    if (cfg.sessionId) await backendCancelBotFlow(cfg, cfg.sessionId, 5000).catch(() => {});
+    await backendStopAllSessions(cfg).catch(() => {});
+  } catch (e) {}
+  return { ok: true, stopped: true, state: fbFarmSnapshot() };
+};
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.action) return false;
 
@@ -2931,6 +3333,41 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   /* ---------------- Facebook flow ---------------- */
+
+  if (msg.action === "fbFarm.start") {
+    fbFarmStart().then(sendResponse).catch((error) => sendResponse({ ok: false, error: error.message || String(error) }));
+    return true;
+  }
+
+  if (msg.action === "fbFarm.stop") {
+    fbFarmStop().then(sendResponse).catch((error) => sendResponse({ ok: false, error: error.message || String(error) }));
+    return true;
+  }
+
+  if (msg.action === "fbFarm.status") {
+    sendResponse({ ok: true, state: fbFarmSnapshot() });
+    return true;
+  }
+
+  if (msg.action === "fbFarm.window") {
+    if (fbFarmState) {
+      const index = Number(msg.index) || 0;
+      fbFarmSetWindow(index, {
+        stage: msg.stage || "working",
+        message: msg.message || "",
+        phone: msg.phone || "",
+        code: msg.code || "",
+      }).catch(() => {});
+    }
+    sendResponse({ ok: true });
+    return true;
+  }
+
+  if (msg.action === "fbFarm.log") {
+    fbFarmLog(String(msg.msg || "")).catch(() => {});
+    sendResponse({ ok: true });
+    return true;
+  }
 
   if (msg.action === "fb.preset") {
     (async () => {

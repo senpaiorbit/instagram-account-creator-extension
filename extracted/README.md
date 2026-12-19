@@ -243,6 +243,30 @@ It also ignores birthday/date fields when looking for the email confirmation
 code, so a mobile DOB page cannot be mistaken for the code page. If the birthday
 page does not advance, the page checker retries the whole signup from `/reg`.
 
+## Facebook OTP loop (three windows)
+
+The **Facebook → OTP loop** card is a separate, long-running flow for
+**@EARNOTPPANELBOT**. It does not create or submit an account for review.
+
+1. Opens **three Facebook signup windows** and fills each one with a generated
+   name, password, birthday and gender. The details are ordinary-looking values,
+   not a repeated template.
+2. Sends **GET NUMBER** once, picks a random country from the bot menu, and uses
+   the three numbers assigned in that one batch — one number per window.
+3. Submits each number, selects **Send code via SMS**, and waits on the
+   confirmation-code page.
+4. Clicks **Resend again** in every window every **10 seconds** while the batch is
+   waiting.
+5. The first OTP that arrives is entered in the matching window, then **all
+   three windows are returned to `/reg`** and a new random-country batch is
+   requested. No account is created.
+6. If no OTP arrives within **90 seconds**, all three windows are reset and a new
+   three-number batch is requested. The loop continues until **Stop**.
+
+The panel shows the batch country, countdown, each window's generated identity,
+assigned number, and live stage. **Stop** ends the backend session; **Force
+reset** on the existing Facebook card is still available for a hard cleanup.
+
 ## Facebook contact mode
 
 Facebook account details (first name, last name and password) always come from
@@ -403,6 +427,7 @@ bridge directly from the service worker.
 | `test_profile_human_wall.py` | 5-second checker restarts on the profile human wall (4 checks) |
 | `test_facebook_flow.py` | Facebook mobile/desktop signup, page-based fallback, date/error recovery, terms/save prompts, real-style confirmation page, mobile cookie handling, cookie normalization, `Ok, done` without reply text, stuck-signup repair/restart and floating log (20–27 checks) |
 | `test_facebook_number_flow.py` | Number-bot button parsing (`📋 +447559500675 V3`), country selector, phone copied into Facebook, **Confirm your mobile number** with WhatsApp default, SMS option selection and Continue, leading-zero 5-digit SMS OTP in a placeholder-only field, stale-cookie protection, cookie submission without "Ok, done" text, and full task completion (10 checks). `FB_NO_OTP=1` adds a 4-check OTP-timeout restart scenario. |
+| `test_facebook_otp_farm.py` | Three Facebook windows, random generated identities, one three-number batch, SMS confirmation, 10-second resend, OTP accepted, and a fresh second batch after the first OTP (8 checks) |
 | `test_facebook_live_smoke.py` | Real Facebook `/reg` DOM: fills name, birthday, gender, email and password; blocks every POST so no account is created; `FB_LIVE_RETRY=1` proves a stuck page reloads `/reg` and retries the whole signup (16–18 checks) |
 | `test_facebook_live_finish.py` | Optional live profile: reads real `c_user`/`xs`, sends the exact UID and full cookie through the bot protocol against a local mock, and completes `Ok, done` (7 checks) |
 

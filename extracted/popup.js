@@ -965,6 +965,150 @@ $("createBtn").addEventListener("click", async () => {
   }
 });
 
+
+/* ---------------- Facebook OTP loop ---------------- */
+
+const FB_FARM_KEY = "fb_farm_last";
+const FB_FARM_STAGES = {
+  opening: "opening",
+  details: "details",
+  filling: "submitting",
+  waiting_otp: "waiting OTP",
+  verified: "verified",
+  resetting: "resetting",
+  error: "error",
+  idle: "idle",
+};
+let fbFarmState = null;
+
+const farmClock = (state) => {
+  if (!state || !state.active || !state.deadline) return "--:--";
+  const remaining = Math.max(0, state.deadline - Date.now());
+  const seconds = Math.ceil(remaining / 1000);
+  return String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0");
+};
+
+const farmWindowRow = (index, window) => {
+  const row = document.createElement("div");
+  row.className = "farm-window";
+  const number = document.createElement("div");
+  number.className = "farm-index";
+  number.textContent = String(index + 1).padStart(2, "0");
+  const main = document.createElement("div");
+  main.className = "farm-main";
+  const account = (window && window.account) || {};
+  const name = document.createElement("div");
+  name.className = "farm-name";
+  name.textContent = [account.firstName, account.lastName].filter(Boolean).join(" ") || "Unassigned";
+  const phone = document.createElement("div");
+  phone.className = "farm-phone";
+  phone.textContent = (window && window.phone) || "No number yet";
+  main.append(name, phone);
+  const stage = document.createElement("span");
+  stage.className = "farm-state";
+  const key = (window && window.stage) || "idle";
+  stage.dataset.stage = key;
+  stage.textContent = FB_FARM_STAGES[key] || key;
+  row.append(number, main, stage);
+  return row;
+};
+
+const renderFarm = (state) => {
+  fbFarmState = state || null;
+  const badge = $("fbFarmBadge");
+  const batch = $("fbFarmBatch");
+  const clock = $("fbFarmClock");
+  const progress = $("fbFarmProgress");
+  const windows = $("fbFarmWindows");
+  const status = $("fbFarmStatus");
+  const log = $("fbFarmLog");
+  const start = $("fbFarmStart");
+  const stop = $("fbFarmStop");
+  if (!badge || !batch || !clock || !progress || !windows || !status || !start || !stop) return;
+
+  const active = Boolean(state && state.active);
+  badge.textContent = active ? (state.status || "live") : (state && state.status) || "idle";
+  badge.className = "badge " + (active ? "green" : "grey");
+  start.disabled = active;
+  stop.disabled = !active;
+
+  const numbers = (state && state.numbers) || [];
+  const country = (state && state.country) || "";
+  batch.textContent = state && state.batchId
+    ? "Batch " + String(state.batchId).padStart(2, "0") + (country ? " · " + country : "") + " · " + numbers.length + " numbers"
+    : "No active batch";
+  clock.textContent = farmClock(state);
+  const deadline = state && state.deadline;
+  const width = active && deadline ? Math.max(0, Math.min(100, (deadline - Date.now()) / 900)) : 0;
+  progress.style.width = width + "%";
+
+  windows.textContent = "";
+  for (let index = 0; index < 3; index += 1) {
+    windows.append(farmWindowRow(index, state && state.windows ? state.windows[index] : null));
+  }
+
+  status.textContent = state && state.message
+    ? state.message
+    : active
+      ? "Waiting for the first OTP. Resend is pressed every 10 seconds."
+      : "Fills three windows, requests one three-number batch, and restarts with fresh numbers after the first OTP or 90 seconds.";
+
+  const lines = (state && state.logs) || [];
+  log.style.display = lines.length ? "block" : "none";
+  log.textContent = lines.slice(-20).join("\n");
+  log.scrollTop = log.scrollHeight;
+};
+
+const loadFarm = async () => {
+  const stored = await chrome.storage.local.get([FB_FARM_KEY, "fb_farm_country"]).catch(() => ({}));
+  $("fbFarmCountry").value = stored.fb_farm_country || "random";
+  renderFarm(stored[FB_FARM_KEY] || null);
+};
+
+$("fbFarmStart").addEventListener("click", async () => {
+  const button = $("fbFarmStart");
+  button.disabled = true;
+  button.textContent = "Opening windows…";
+  $("fbFarmStatus").textContent = "Opening three Facebook windows and starting the number bot…";
+  const result = await chrome.runtime.sendMessage({ action: "fbFarm.start" })
+    .catch((error) => ({ ok: false, error: error.message }));
+  button.textContent = "Start OTP loop";
+  button.disabled = false;
+  if (result && result.state) renderFarm(result.state);
+  if (result && result.ok) {
+    setStatus("OTP loop started with three Facebook windows.", "ok");
+    log("OTP loop started.");
+  } else {
+    $("fbFarmStatus").textContent = "OTP loop failed: " + ((result && result.error) || "unknown");
+    setStatus("OTP loop failed: " + ((result && result.error) || "unknown"), "err");
+  }
+});
+
+$("fbFarmStop").addEventListener("click", async () => {
+  const button = $("fbFarmStop");
+  button.disabled = true;
+  button.textContent = "Stopping…";
+  const result = await chrome.runtime.sendMessage({ action: "fbFarm.stop" })
+    .catch((error) => ({ ok: false, error: error.message }));
+  button.textContent = "Stop";
+  button.disabled = false;
+  if (result && result.state) renderFarm(result.state);
+  setStatus(result && result.ok ? "OTP loop stopped." : "Stop failed: " + ((result && result.error) || "unknown"), result && result.ok ? "warn" : "err");
+});
+
+$("fbFarmCountry").addEventListener("change", async () => {
+  await chrome.storage.local.set({ fb_farm_country: $("fbFarmCountry").value });
+});
+
+setInterval(() => {
+  if (!fbFarmState) return;
+  $("fbFarmClock").textContent = farmClock(fbFarmState);
+  const deadline = fbFarmState.deadline;
+  $("fbFarmProgress").style.width = fbFarmState.active && deadline
+    ? Math.max(0, Math.min(100, (deadline - Date.now()) / 900)) + "%"
+    : "0%";
+}, 500);
+
 /* ---------------- background events ---------------- */
 
 chrome.runtime.onMessage.addListener((msg) => {
@@ -981,6 +1125,7 @@ chrome.runtime.onMessage.addListener((msg) => {
     renderMail();
   }
   if (msg.action === "fb.updated") renderFbState(msg.state || null);
+  if (msg.action === "fb.farm.updated") renderFarm(msg.state || null);
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -989,6 +1134,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (changes[K.backendLast]) renderBackend(changes[K.backendLast].newValue || null);
   if (changes.ig_backend_probe) renderProbe(changes.ig_backend_probe.newValue || null);
   if (changes[FB_KEYS.last]) renderFbState(changes[FB_KEYS.last].newValue || null);
+  if (changes[FB_FARM_KEY]) renderFarm(changes[FB_FARM_KEY].newValue || null);
 });
 
 /* ---------------- init ---------------- */
@@ -999,6 +1145,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   await loadSignup();
   await loadBackend();
   await loadFb();
+  await loadFarm();
   await refreshMail();
   await renderTwofaCode();
   setInterval(renderTwofaCode, 1000);

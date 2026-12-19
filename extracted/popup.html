@@ -42,9 +42,11 @@
   .logo {
     width: 32px; height: 32px; flex: 0 0 32px;
     border-radius: 10px;
-    background: var(--grad);
+    background: #20242b;
+    border: 1px solid #303641;
+    color: #dce5f2;
     display: grid; place-items: center;
-    font-size: 15px;
+    font-size: 11px; font-weight: 700; letter-spacing: .3px;
   }
   .titles { flex: 1; min-width: 0; }
   h1 { font-size: 14.5px; font-weight: 700; letter-spacing: -0.2px; }
@@ -58,7 +60,7 @@
   }
   .chip .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--dim); }
   .chip.run { color: var(--green); border-color: rgba(47,210,122,.35); background: rgba(47,210,122,.1); }
-  .chip.run .dot { background: var(--green); box-shadow: 0 0 6px var(--green); }
+  .chip.run .dot { background: var(--green); }
 
   /* ---------- tabs ---------- */
   nav.tabs {
@@ -101,9 +103,9 @@
     margin-bottom: 11px;
   }
   .card-head h2 {
-    font-size: 10.5px; font-weight: 700;
-    letter-spacing: .8px; text-transform: uppercase;
-    color: var(--muted);
+    font-size: 12px; font-weight: 600;
+    letter-spacing: 0; text-transform: none;
+    color: var(--text);
   }
   .badge {
     font-size: 10px; font-weight: 600;
@@ -257,12 +259,78 @@
     border-top: 1px solid var(--line-soft);
     background: #0e0e10;
   }
+
+  /* ---------- OTP farm ---------- */
+  .farm-card { padding: 16px; }
+  .farm-head { align-items: flex-start; }
+  .farm-sub { margin-top: 3px; color: var(--dim); font-size: 11px; }
+  .farm-board {
+    margin-top: 12px; padding: 12px;
+    background: #101114; border: 1px solid var(--line-soft); border-radius: 11px;
+  }
+  .farm-batch-line {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    color: var(--muted); font-size: 11px;
+  }
+  .farm-clock {
+    color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px; font-variant-numeric: tabular-nums;
+  }
+  .farm-progress {
+    height: 3px; margin: 10px 0 12px; overflow: hidden;
+    background: #23262c; border-radius: 3px;
+  }
+  .farm-progress i {
+    display: block; width: 0; height: 100%; background: #5b8def;
+    transition: width .4s ease;
+  }
+  .farm-windows { display: grid; gap: 6px; }
+  .farm-window {
+    display: grid; grid-template-columns: 20px minmax(0, 1fr) auto;
+    align-items: center; gap: 9px;
+    padding: 8px 9px; border-radius: 8px; background: #15171b;
+    border: 1px solid #23262c;
+  }
+  .farm-index {
+    color: var(--dim); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10px; font-variant-numeric: tabular-nums;
+  }
+  .farm-main { min-width: 0; }
+  .farm-name { color: var(--text); font-size: 11.5px; line-height: 1.3; }
+  .farm-phone {
+    margin-top: 1px; color: var(--muted); font-size: 10.5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .farm-state {
+    display: inline-flex; align-items: center; gap: 5px;
+    color: var(--muted); font-size: 10px; white-space: nowrap;
+  }
+  .farm-state::before {
+    content: ""; width: 6px; height: 6px; border-radius: 50%;
+    background: #5a5f69;
+  }
+  .farm-state[data-stage="waiting_otp"]::before,
+  .farm-state[data-stage="filling"]::before { background: #d5a84c; }
+  .farm-state[data-stage="verified"]::before { background: var(--green); }
+  .farm-state[data-stage="error"]::before { background: var(--red); }
+  .farm-controls { display: flex; gap: 8px; margin-top: 10px; }
+  .farm-controls .btn { flex: 1; }
+  .farm-controls .btn + .btn { margin-top: 0; }
+  .farm-country { margin-top: 10px; margin-bottom: 0; }
+  .farm-log {
+    display: none; margin-top: 10px; max-height: 130px; overflow: auto;
+    padding: 9px 10px; background: #0d0e11; border: 1px solid var(--line-soft);
+    border-radius: 8px; color: var(--muted);
+    font: 10px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+    white-space: pre-wrap; word-break: break-word;
+  }
 </style>
 </head>
 <body>
 
 <header>
-  <div class="logo">📷</div>
+  <div class="logo" aria-hidden="true">IG</div>
   <div class="titles">
     <h1>IG Account Creator</h1>
     <div class="sub">create account → 2FA → save JSON</div>
@@ -397,6 +465,40 @@
 
   <!-- ============ Facebook ============ -->
   <section data-pane="facebook">
+    <div class="card farm-card">
+      <div class="card-head farm-head">
+        <div>
+          <h2>OTP loop</h2>
+          <div class="farm-sub">Three signup windows share one number batch</div>
+        </div>
+        <span class="badge grey" id="fbFarmBadge">idle</span>
+      </div>
+      <div class="farm-board">
+        <div class="farm-batch-line">
+          <span id="fbFarmBatch">No active batch</span>
+          <span class="farm-clock" id="fbFarmClock">--:--</span>
+        </div>
+        <div class="farm-progress" aria-hidden="true"><i id="fbFarmProgress"></i></div>
+        <div class="farm-windows" id="fbFarmWindows"></div>
+      </div>
+      <div class="farm-controls">
+        <button class="btn btn-primary" id="fbFarmStart">Start OTP loop</button>
+        <button class="btn btn-ghost" id="fbFarmStop">Stop</button>
+      </div>
+      <div class="field farm-country">
+        <label class="lbl" for="fbFarmCountry">Country</label>
+        <select id="fbFarmCountry">
+          <option value="random">Random from the bot</option>
+          <option value="United">United Kingdom</option>
+          <option value="Germany">Germany</option>
+          <option value="Italy">Italy</option>
+          <option value="Bangladesh">Bangladesh</option>
+          <option value="Guinea">Guinea</option>
+        </select>
+      </div>
+      <div class="hint" id="fbFarmStatus" role="status" aria-live="polite">Fills three windows, requests one three-number batch, and restarts with fresh numbers after the first OTP or 90 seconds.</div>
+      <pre id="fbFarmLog" class="farm-log" style="display:none"></pre>
+    </div>
     <div class="card">
       <div class="card-head">
         <h2>Facebook task</h2>
