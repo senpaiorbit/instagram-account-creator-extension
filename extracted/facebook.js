@@ -10,6 +10,7 @@
   const FB_SIGNUP = "https://www.facebook.com/reg/";
   const FB_TWOFA_URL = "https://www.facebook.com/security/2fac/setup/intro/";
   const CODE_WAIT_MS = 40000;
+  const OTP_WAIT_MS = 120000;
   const CODE_ROUNDS = 3;
   const FLOW_TIMEOUT_MS = 180000;
   const FB_START_WAIT_MS = 1500;
@@ -752,6 +753,9 @@
     return "wait";
   };
 
+  const mobileConfirmPage = () =>
+    /confirm your (?:mobile|phone) number|choose how you want to confirm|confirm your number/i.test(pageText());
+
   const smsOptionText = (value) => /send code via sms|send code by sms|send.*\bsms\b|\bsms\b.*code/i.test(value);
 
   const smsConfirmOption = () => {
@@ -775,7 +779,7 @@
   };
 
   const chooseSmsConfirmation = async () => {
-    if (!/confirm your (?:mobile|phone) number|choose how you want to confirm|confirm your number/i.test(pageText())) return false;
+    if (!mobileConfirmPage()) return false;
     const sms = smsConfirmOption();
     if (!sms) return false;
     log("Facebook confirmation: selecting Send code via SMS");
@@ -898,14 +902,18 @@
 
   const waitForCode = async (since, account) => {
     if (account && account.phone) {
-      for (let round = 1; round <= CODE_ROUNDS; round++) {
-        progress("waiting for code", "Waiting for the Facebook SMS code (" + round + "/" + CODE_ROUNDS + ")");
-        const reply = await bg("fb.sms.code");
+      const stored = await chrome.storage.local.get(["fb_otp_wait_ms"]).catch(() => ({}));
+      const waitMs = Math.max(5000, Number(stored.fb_otp_wait_ms) || OTP_WAIT_MS);
+      const deadline = Date.now() + waitMs;
+      progress("waiting for code", "Waiting up to " + Math.round(waitMs / 1000) + "s for the Facebook SMS code");
+      while (Date.now() < deadline) {
+        const remaining = Math.max(5000, deadline - Date.now());
+        const reply = await bg("fb.sms.code", { timeout: remaining });
         if (reply && reply.ok && reply.code) {
           log("SMS code received from the bot");
           return reply.code;
         }
-        await sleep(2500);
+        await sleep(2000);
       }
       return "";
     }
@@ -926,12 +934,49 @@
     return "";
   };
 
+  const setCodeValue = async (input, value) => {
+    if (!input) return false;
+    await setInput(input, value);
+    if (String(input.value || "") === String(value)) return true;
+    input.focus();
+    try {
+      input.select();
+      document.execCommand("insertText", false, String(value));
+    } catch (e) {}
+    input.dispatchEvent(new InputEvent("input", {
+      bubbles: true, data: String(value), inputType: "insertText",
+    }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    return String(input.value || "") === String(value);
+  };
+
   const submitCode = async (code) => {
-    const input = findCodeInput();
-    if (!input) throw new Error("Facebook code input was not found");
-    await setInput(input, code);
-    const button = submitButton();
-    if (button) await clickElement(button);
+    const value = String(code || "").trim();
+    const split = confirmationPage()
+      ? $$("input").filter((input) => visible(input) && !birthdayLikeInput(input) &&
+        Number(input.maxLength) === 1)
+      : [];
+    if (split.length >= value.length && value.length > 1) {
+      for (let index = 0; index < value.length; index++) {
+        await setCodeValue(split[index], value[index]);
+      }
+    } else {
+      const input = findCodeInput();
+      if (!input) throw new Error("Facebook code input was not found");
+      const ok = await setCodeValue(input, value);
+      if (!ok) log("Facebook code input did not accept the code; trying Next anyway");
+    }
+    const button = submitButton() || buttonByText(/^(next|continue|confirm|submit)$/i);
+    if (button) {
+      await clickElement(button);
+    } else {
+      const input = findCodeInput();
+      if (input) {
+        input.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter", keyCode: 13 }));
+        input.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, key: "Enter", keyCode: 13 }));
+      }
+    }
+    await sleep(800);
   };
 
   const readCookies = async () => {
@@ -962,13 +1007,29 @@
         continue;
       }
 
+      if (await chooseSmsConfirmation()) {
+        await sleep(800);
+        continue;
+      }
+
       const codeInput = findCodeInput();
-      if (codeInput && codeTries < CODE_ROUNDS) {
+      if (codeInput) {
+        if (codeTries >= CODE_ROUNDS) throw new Error("OTP_TIMEOUT: Facebook code did not arrive");
         codeTries += 1;
         const code = await waitForCode(since, account);
-        if (!code) throw new Error("Facebook code did not arrive");
+        if (!code) throw new Error("OTP_TIMEOUT: Facebook code did not arrive");
         await submitCode(code);
-        await sleep(1000);
+        await sleep(1200);
+        continue;
+      }
+
+      const error = errorText();
+      if (error) throw new Error("Facebook rejected the signup: " + error);
+
+      // Never read an old c_user cookie while the signup or confirmation page
+      // is still showing. That cookie belongs to the previous session.
+      if (confirmationPage() || mobileConfirmPage() || (!codeTries && signupSurface())) {
+        await sleep(800);
         continue;
       }
 
@@ -981,11 +1042,8 @@
         continue;
       }
 
-      const error = errorText();
-      if (error) throw new Error("Facebook rejected the signup: " + error);
-
       const next = submitButton();
-      if (next && !codeInput && /continue|next|confirm|ok/i.test(textOf(next))) {
+      if (next && /continue|next|confirm|ok/i.test(textOf(next))) {
         await clickElement(next);
       }
       await sleep(800);
@@ -996,7 +1054,7 @@
   const finish = async (account, cookies) => {
     if (!cookies.uid || !cookies.cookie) throw new Error("Facebook session cookie was not found");
     await chrome.storage.local.set({
-      fb_task: { active: false, account, uid: cookies.uid, repair: 0, at: Date.now() },
+      fb_task: { active: false, account, uid: cookies.uid, verified: true, repair: 0, at: Date.now() },
     });
     progress("submitting", "Sending the UID and cookie to the bot");
     await bg("fb.created", { uid: cookies.uid, cookie: cookies.cookie, account });
@@ -1011,7 +1069,7 @@
   const run = async (account) => {
     if (!account || !(account.phone || account.email) || !account.password) throw new Error("Facebook account details are incomplete");
     await dismissConsent();
-    if (findCodeInput()) {
+    if (findCodeInput() || confirmationPage() || mobileConfirmPage()) {
       progress("waiting for code", "Resuming the Facebook code step");
       const cookies = await waitForAccount(account, Date.now() - 60000);
       await finish(account, cookies);
@@ -1056,9 +1114,18 @@
           return;
         } catch (error) {
           const message = error && error.message ? error.message : String(error);
-          const cookies = await readCookies().catch(() => ({ uid: "", cookie: "" }));
-          if (cookies.uid && cookies.cookie) {
-            await finish(account, cookies).catch(() => {});
+          if (/OTP_TIMEOUT|code did not arrive/i.test(message)) {
+            log("OTP timeout — restarting Facebook signup");
+            progress("restarting", "No OTP after 2 minutes; restarting Facebook signup…");
+            running = false;
+            const storedTask = await chrome.storage.local.get(["fb_task_type"]).catch(() => ({}));
+            const result = await bg("fb.preset", {
+              task: storedTask.fb_task_type === "twofa" ? "twofa" : "cookies",
+            }).catch((e) => ({ ok: false, error: e.message || String(e) }));
+            if (!result || result.ok === false) {
+              await bg("fb.clearSite").catch(() => null);
+              location.href = FB_SIGNUP;
+            }
             return;
           }
           if (/email is already|suspended|disabled|confirm your identity|invalid password/i.test(message)) {
@@ -1235,8 +1302,12 @@
     if (!task || !task.active || !task.account) return;
     if (!/facebook\.com$/i.test(location.hostname)) return;
     if (/2fac|two_factor|security/i.test(location.pathname)) return;
-    if (findCodeInput()) {
+    if (findCodeInput() || confirmationPage() || mobileConfirmPage()) {
       await waitForAccount(task.account, 0).catch(() => {});
+      return;
+    }
+    if (signupSurface()) {
+      await start(task.account);
       return;
     }
     const cookies = await readCookies();

@@ -5,7 +5,8 @@ PROFILE='/tmp/opencode/igext_fb_number_profile'
 BASE='https://telegram-userbot-bridge-dhcr.onrender.com'
 UID='61597462061692'
 PHONE='+447559500675'
-CODE='61848'
+CODE='04952'
+NO_OTP=os.environ.get('FB_NO_OTP')=='1'
 results = []
 
 
@@ -37,10 +38,10 @@ HTML='''<!doctype html><html><head><title>Facebook</title></head><body>
 <button id="confirmContinue">Continue</button>
 </div>
 <div id="codeStep" style="display:none"><h1>Enter the confirmation code</h1>
-<input name="email_confirmation_code" inputmode="numeric" maxlength="6"><button id="continue">Continue</button></div>
+<input placeholder="Confirmation code" inputmode="numeric" maxlength="5"><button id="continue">Continue</button></div>
 <div id="done" style="display:none"><h1>Welcome to Facebook</h1></div>
 <script>
-window.__phone=''; window.__code=''; window.__country=''; window.__submitted=false; window.__smsChosen=false; window.__error='';
+window.__phone=''; window.__code=''; window.__country=''; window.__submitted=false; window.__smsChosen=false; window.__error=''; document.cookie='c_user=old; path=/';
 const phone=document.querySelector('input[aria-label="Mobile number or email"]');
 document.getElementById('submit').onclick=()=>{
  window.__phone=phone.value; window.__country=document.querySelector('select[aria-label=\"Country code\"]').value; window.__submitted=true;
@@ -60,12 +61,12 @@ document.getElementById('confirmContinue').onclick=()=>{
  document.getElementById('codeStep').style.display='block';
 };
 document.getElementById('continue').onclick=()=>{
- window.__code=document.querySelector('input[name="email_confirmation_code"]').value;
+ window.__code=document.querySelector('input[placeholder="Confirmation code"]').value;
  if(window.__code!=='61848'){window.__error='bad code '+window.__code;return;}
  document.cookie='c_user='+UID+'; path=/'; document.cookie='datr=testdatr; path=/'; document.cookie='fr=testfr; path=/';
  document.getElementById('codeStep').style.display='none'; document.getElementById('done').style.display='block';
 };
-</script></body></html>'''.replace('UID', UID)
+</script></body></html>'''.replace('UID', UID).replace('61848', CODE)
 class B:
  def __init__(self): self.seq=0; self.messages=[]; self.calls=[]; self.sent=[]; self.flows=[]
  def add(self,text,buttons=None,direction='in'):
@@ -79,6 +80,7 @@ class B:
    self.add('United V3 Numbers Assigned:', [['📋 +447559500675 V3'],['📋 +447559487193 V3']]); return
   if '+447' in text:
    self.add('Waiting for OTP...', [['Cancel']])
+   if NO_OTP: return
    self.add('United V3 🇬🇧 +447978392562\nOTP: '+CODE, [['🔑 '+CODE]])
    return
   if text==UID: self.add('🍪 Now enter your Facebook account Cookies:', [['Cancel']]); return
@@ -104,8 +106,10 @@ async def main():
      m=b.add('United V3 Numbers Assigned:', [['📋 +447559500675 V3'],['📋 +447559487193 V3']])
      body={'session_id':'s_fb_test','status':'completed','captures':{},'next_cursor':m['sequence'],'steps':[{'action':'click','label':next(x for x in labels if x.startswith('United')),'status':'done','codes':[],'message':m}],'messages':[m]}
     elif any('+447' in x for x in labels):
-     m=b.add('Waiting for OTP...', [['Cancel']]); o=b.add('United V3 🇬🇧 +447978392562\nOTP: '+CODE, [['🔑 '+CODE]])
-     body={'session_id':'s_fb_test','status':'completed','captures':{},'next_cursor':o['sequence'],'steps':[{'action':'click','label':next(x for x in labels if '+447' in x),'status':'done','codes':[],'message':m}],'messages':[m,o]}
+     m=b.add('Waiting for OTP...', [['Cancel']]); o=m
+     if not NO_OTP:
+      o=b.add('United V3 🇬🇧 +447978392562\nOTP: '+CODE, [['🔑 '+CODE]])
+     body={'session_id':'s_fb_test','status':'completed','captures':{},'next_cursor':o['sequence'],'steps':[{'action':'click','label':next(x for x in labels if '+447' in x),'status':'done','codes':[],'message':m}],'messages':[m] + ([] if o is m else [o])}
     elif any(s.get('label')=='Send UID' for s in steps):
      m=b.add('📝 Enter your Facebook account 14-16 digit UID:', [['Cancel']])
      body={'session_id':'s_fb_test','status':'completed','captures':{},'next_cursor':m['sequence'],'steps':[{'action':'click','label':'Send UID','status':'done','codes':[],'message':m}],'messages':[m]}
@@ -136,11 +140,22 @@ async def main():
    await ctx.close(); return summarize()
   sw=ctx.service_workers[0]; ext=sw.url.split('/')[2]
   pop=await ctx.new_page(); await pop.goto('chrome-extension://'+ext+'/popup.html'); await pop.wait_for_timeout(800)
-  await pop.evaluate("""() => chrome.storage.local.set({fb_contact_mode:'number',fb_task_type:'cookies',fb_mail_provider:'mailcx',fb_number_country:'United V3',fb_number_bot:'EARNOTPPANELBOT'})""")
+  setup="() => chrome.storage.local.set({fb_contact_mode:'number',fb_task_type:'cookies',fb_mail_provider:'mailcx',fb_number_country:'United V3',fb_number_bot:'EARNOTPPANELBOT'})"
+  if NO_OTP: setup="() => chrome.storage.local.set({fb_contact_mode:'number',fb_task_type:'cookies',fb_mail_provider:'mailcx',fb_number_country:'United V3',fb_number_bot:'EARNOTPPANELBOT',fb_otp_wait_ms:5000})"
+  await pop.evaluate(setup)
   page=await ctx.new_page(); await page.goto('https://www.facebook.com/reg/'); await page.wait_for_timeout(500)
   res=await pop.evaluate("() => chrome.runtime.sendMessage({action:'fb.preset',task:'cookies'})")
   check('preset starts', bool(res and res.get('ok') and res.get('started')), str(res)[:200])
   check('phone parsed without version suffix', (res or {}).get('account',{}).get('phone')==PHONE, str((res or {}).get('account',{}).get('phone')))
+  if NO_OTP:
+   restarted=False
+   for i in range(80):
+    sessions=[call for call in b.calls if call[1].split('?')[0].endswith('/api/v1/sessions')]
+    if len(sessions)>=2:
+     restarted=True; break
+    await pop.wait_for_timeout(500)
+   check('OTP timeout restarts task', restarted, 'sessions=%d' % len([call for call in b.calls if call[1].split('?')[0].endswith('/api/v1/sessions')]))
+   await ctx.close(); return summarize()
   for i in range(300):
    st=await pop.evaluate("async()=> (await chrome.storage.local.get(['fb_last'])).fb_last")
    if st and st.get('status') in ('completed','cancelled','error'): break
@@ -153,6 +168,8 @@ async def main():
   check('OTP received and filled', state['code']==CODE, str(state))
   check('Facebook form accepted the values', not state['err'], str(state))
   check('Facebook task completes', last.get('status')=='completed', str(last)[:300])
+  cookie_text=next((text for text in b.sent if 'c_user=' in text), '')
+  check('cookie sent only after verification', ('c_user='+UID) in cookie_text and 'c_user=old' not in cookie_text, cookie_text[-100:])
   await ctx.close()
  return summarize()
 asyncio.run(main())

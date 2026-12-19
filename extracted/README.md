@@ -264,13 +264,21 @@ the signup page is ready immediately after the number arrives.
 The SMS code is read from the number bot automatically. The reader scans the
 whole bot session, so an OTP that arrives while the number is being selected is
 not missed. It accepts 4–8 digit codes with or without the word "code", and
-reads OTP buttons such as `🔑 61848`.
+reads OTP buttons such as `🔑 04952`. The extension waits **up to 2 minutes** for
+the OTP. If it still has no code, it restarts the whole Facebook task with a
+fresh backend session and number instead of waiting forever on the code page.
 
 If Facebook opens **Confirm your mobile number**, the extension selects **Send
 code via SMS** instead of leaving the default **Send code via WhatsApp**
 selected, then presses **Continue**. This works with `role="radio"` rows,
 labels with radio inputs, buttons, and plain `div`/`span` rows. After that page
-it fills the 5-digit confirmation code and presses **Next**.
+it fills the 5-digit confirmation code and presses **Next**. The code field is
+found by name, placeholder, label or `inputmode`, and the value is written with
+input/change events; leading-zero codes and split one-digit boxes are handled.
+
+The cookie is **only** read after the code page and signup/confirmation pages
+are gone. An old `c_user` cookie from a previous session is never submitted
+while the account is still unverified.
 
 After the account is created, the extension
 switches back to **@EasyIncomeX0Bot** to send the UID, cookie and finish the
@@ -394,7 +402,7 @@ bridge directly from the service worker.
 | `test_page_error_restart.py` | Unknown page error visible for 10s restarts the flow (5 checks) |
 | `test_profile_human_wall.py` | 5-second checker restarts on the profile human wall (4 checks) |
 | `test_facebook_flow.py` | Facebook mobile/desktop signup, page-based fallback, date/error recovery, terms/save prompts, real-style confirmation page, mobile cookie handling, cookie normalization, `Ok, done` without reply text, stuck-signup repair/restart and floating log (20–27 checks) |
-| `test_facebook_number_flow.py` | Number-bot button parsing (`📋 +447559500675 V3`), country selector, phone copied into Facebook, **Confirm your mobile number** with WhatsApp default, SMS option selection and Continue, 5-digit SMS OTP, cookie submission without "Ok, done" text, and full task completion (9 checks) |
+| `test_facebook_number_flow.py` | Number-bot button parsing (`📋 +447559500675 V3`), country selector, phone copied into Facebook, **Confirm your mobile number** with WhatsApp default, SMS option selection and Continue, leading-zero 5-digit SMS OTP in a placeholder-only field, stale-cookie protection, cookie submission without "Ok, done" text, and full task completion (10 checks). `FB_NO_OTP=1` adds a 4-check OTP-timeout restart scenario. |
 | `test_facebook_live_smoke.py` | Real Facebook `/reg` DOM: fills name, birthday, gender, email and password; blocks every POST so no account is created; `FB_LIVE_RETRY=1` proves a stuck page reloads `/reg` and retries the whole signup (16–18 checks) |
 | `test_facebook_live_finish.py` | Optional live profile: reads real `c_user`/`xs`, sends the exact UID and full cookie through the bot protocol against a local mock, and completes `Ok, done` (7 checks) |
 

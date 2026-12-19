@@ -2772,10 +2772,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const numberBot = await fbNumberBot();
         const target = await Bridge.setTarget(cfg, numberBot);
         if (target.ok) pushLog("fb sms: target number bot @" + target.target);
-        let code = await fbSmsCode(cfg, cfg.sessionId, 60000);
-        if (!code) {
+        const total = Math.max(5000, Math.min(120000, Number(msg.timeout) || 60000));
+        const first = total > 30000 ? total - 30000 : total;
+        let code = await fbSmsCode(cfg, cfg.sessionId, first);
+        if (!code && total > first) {
           await Bridge.clickMatching(cfg, cfg.sessionId, /otp|get code|verification/i, "OTP GROUP", 20, 15000).catch(() => null);
-          code = await fbSmsCode(cfg, cfg.sessionId, 30000);
+          code = await fbSmsCode(cfg, cfg.sessionId, total - first);
         }
         sendResponse(code ? { ok: true, code } : { ok: false, error: "No SMS code from the bot" });
       } catch (e) {
@@ -2940,6 +2942,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse(result);
       }
     })();
+    return true;
+  }
+
+  if (msg.action === "fb.clearSite") {
+    fbClearSiteData()
+      .then(() => sendResponse({ ok: true }))
+      .catch((e) => sendResponse({ ok: false, error: e.message || String(e) }));
     return true;
   }
 
