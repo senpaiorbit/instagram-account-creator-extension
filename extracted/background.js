@@ -2524,7 +2524,7 @@ const fbFarmOpenWindows = async () => {
     let windowId = null;
     try {
       const created = await chrome.windows.create({
-        url: FB_FARM_SIGNUP_URL,
+        url: "about:blank",
         type: "popup",
         width: 480,
         height: 900,
@@ -2534,11 +2534,12 @@ const fbFarmOpenWindows = async () => {
       tab = created && created.tabs && created.tabs[0];
     } catch (e) {}
     if (!tab || !tab.id) {
-      tab = await chrome.tabs.create({ url: FB_FARM_SIGNUP_URL, active: index === 0 });
+      tab = await chrome.tabs.create({ url: "about:blank", active: index === 0 });
       windowId = null;
     }
     if (!tab || !tab.id) throw new Error("Could not open Facebook window " + (index + 1));
     await fbFarmSetMobileUA(tab.id);
+    await chrome.tabs.update(tab.id, { url: FB_FARM_SIGNUP_URL });
     windows.push({ index, tabId: tab.id, windowId, stage: "opening", message: "Opening signup" });
   }
   return windows;
