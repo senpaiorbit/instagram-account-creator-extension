@@ -24,6 +24,7 @@ from telegram import InputFile, Update
 from telegram.ext import Application, CommandHandler, ContextTypes
 
 from instagram_flow import Account, InstagramSignup
+from otp_farm import FacebookOTPFarm
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 ALLOWED_CHAT_ID = int(os.environ.get("ALLOWED_CHAT_ID", "7183111659"))
@@ -292,6 +293,8 @@ class Browser:
 browser = Browser()
 active_flow: InstagramSignup | None = None
 job_task: asyncio.Task | None = None
+otp_task: asyncio.Task | None = None
+otp_worker: FacebookOTPFarm | None = None
 loop_stop: asyncio.Event | None = None
 keepalive_task: asyncio.Task | None = None
 last_job: dict = {"status": "idle", "error": None, "account": None}
@@ -348,6 +351,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     await update.message.reply_text(
         "Instagram Account Creator\n\n"
+        "/otp — receive Facebook SMS OTPs with three mobile windows\n"
+        "/otpstop — stop the OTP farm\n"
+        "/otpstatus — show the OTP farm state\n"
         "/create — create one account and set up 2FA\n"
         "/loop [count] — create accounts continuously until /stop\n"
         "/open — open the Instagram signup page\n"
@@ -544,6 +550,128 @@ async def extension_code(digits: int = 6) -> str:
     return ""
 
 
+async def _extension_message_list(session_id: str) -> list[dict]:
+    data = await _extension_request(
+        "GET", f"/api/v1/sessions/{session_id}/messages?after=0&limit=100", timeout=30
+    )
+    return list((data or {}).get("messages") or [])
+
+
+def _message_buttons(messages: list[dict]) -> list[str]:
+    out: list[str] = []
+    for message in messages:
+        for row in message.get("buttons") or []:
+            for button in (row if isinstance(row, list) else [row]):
+                label = str((button or {}).get("text") if isinstance(button, dict) else button or "").strip()
+                if label and label not in out:
+                    out.append(label)
+    return out
+
+
+def _message_phones(messages: list[dict]) -> list[str]:
+    phones: list[str] = []
+    for message in messages:
+        text = str(message.get("text") or "")
+        for match in re.finditer(r"\+?\d[\d\s()-]{6,20}", text):
+            digits = re.sub(r"\D", "", match.group(0))
+            if 7 <= len(digits) <= 15:
+                phone = "+" + digits
+                if phone not in phones:
+                    phones.append(phone)
+        for label in _message_buttons([message]):
+            for match in re.finditer(r"\+?\d[\d\s()-]{6,20}", label):
+                digits = re.sub(r"\D", "", match.group(0))
+                if 7 <= len(digits) <= 15:
+                    phone = "+" + digits
+                    if phone not in phones:
+                        phones.append(phone)
+    return phones
+
+
+async def _extension_otp_session() -> str:
+    await _extension_request("POST", "/api/v1/target", {"username": "EARNOTPPANELBOT"}, timeout=30)
+    return await extension_session()
+
+
+async def otp_numbers() -> dict:
+    session_id = await _extension_otp_session()
+    await extension_command("/start", timeout=25)
+    messages = await _extension_message_list(session_id)
+    countries = [
+        label for label in _message_buttons(messages)
+        if re.match(r"^(?:[^A-Za-z]*)(United|Germany|Italy|Bangladesh|Guinea|France|Spain|"
+                    r"Netherlands|Poland|Portugal|Sweden|Norway|Denmark|Finland|Austria|Belgium|"
+                    r"Switzerland|Ireland|Canada|Australia|India|Pakistan|Nigeria|Kenya|South Africa|"
+                    r"Brazil|Mexico|Argentina|Turkey|Egypt|Morocco|Algeria|Tunisia|Indonesia|"
+                    r"Philippines|Vietnam|Thailand|Malaysia|Singapore|Japan|South Korea|Yemen|Namibia)\b",
+                    label, re.I)
+    ]
+    if not countries:
+        raise RuntimeError("The panel did not show a country menu")
+    country = random.choice(countries)
+    await _extension_flow(
+        [{"action": "click", "label": country, "wait_seconds": 20}],
+        timeout=90,
+    )
+    await asyncio.sleep(1)
+    status = await otp_status()
+    numbers = list(status.get("numbers") or [])
+    status_text = status.get("text", "")
+    if len(numbers) < 3:
+        messages = await _extension_message_list(session_id)
+        numbers = _message_phones(messages)
+    if len(numbers) < 3:
+        raise RuntimeError("The panel returned fewer than three numbers")
+    return {
+        "country": country,
+        "numbers": numbers[:3],
+        "status_text": status_text,
+        "otp_count": status.get("otp_count", 0),
+    }
+
+
+async def otp_status() -> dict:
+    session_id = await _extension_otp_session()
+    text = await extension_command("STATUS", timeout=25)
+    numbers = _message_phones([{"text": text}])
+    match = re.search(r"OTPs? on these numbers:\s*(\d+)", text, re.I)
+    return {"text": text, "numbers": numbers, "otp_count": int(match.group(1)) if match else 0}
+
+
+async def otp_poll(seen: set[str]) -> dict | None:
+    session_id = await _extension_otp_session()
+    messages = await _extension_message_list(session_id)
+    for message in reversed(messages):
+        if str(message.get("direction") or "").lower() != "in":
+            continue
+        text = str(message.get("text") or "").strip()
+        if re.search(r"YOUR STATUS|OTPs? on these numbers|waiting for OTP", text, re.I):
+            continue
+        message_id = str(message.get("id") or message.get("sequence") or text)
+        if message_id in seen:
+            continue
+        code = ""
+        match = re.search(r"(?:otp|code|verification|confirmation)\D*(\d{4,8})", text, re.I)
+        if match:
+            code = match.group(1)
+        if not code:
+            match = re.fullmatch(r"\D*(\d{4,8})\D*", text)
+            if match:
+                code = match.group(1)
+        if not code:
+            for label in _message_buttons([message]):
+                match = re.search(r"(?:🔑|otp|code|verification)\D*(\d{4,8})", label, re.I) or re.fullmatch(r"\D*(\d{4,8})\D*", label)
+                if match:
+                    code = match.group(1)
+                    break
+        if not code:
+            continue
+        phones = _message_phones([message])
+        seen.add(message_id)
+        return {"code": code, "phone": phones[0] if phones else "", "text": text}
+    return None
+
+
 async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await guard(update):
         return
@@ -635,7 +763,12 @@ async def screenshot_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 async def stop_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await guard(update):
         return
-    global active_flow, job_task, loop_stop, keepalive_task
+    global active_flow, job_task, loop_stop, keepalive_task, otp_task, otp_worker
+    if otp_worker:
+        otp_worker.stop.set()
+    if otp_task and not otp_task.done():
+        otp_task.cancel()
+    otp_task = None
     if active_flow:
         active_flow.stop.set()
     if loop_stop:
@@ -804,6 +937,52 @@ async def loop_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     job_task = asyncio.create_task(run())
     target = f"{count} account(s)" if count else "until /stop"
     await update.message.reply_text(f"Loop started: {target}.")
+
+
+async def otp_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await guard(update):
+        return
+    global otp_task, otp_worker
+    if otp_task and not otp_task.done():
+        await update.message.reply_text("The OTP farm is already running. Use /otpstop first.")
+        return
+    chat_id = update.effective_chat.id
+    ensure_keepalive()
+
+    async def notify(message: str) -> None:
+        try:
+            await context.bot.send_message(chat_id=chat_id, text=message[:3900])
+        except Exception:
+            pass
+
+    otp_worker = FacebookOTPFarm(browser, otp_numbers, otp_status, otp_poll, notify)
+    otp_task = asyncio.create_task(otp_worker.run())
+    await update.message.reply_text(
+        "Facebook OTP farm started.\n"
+        "Three mobile windows · one country batch · STATUS verification · OTP only."
+    )
+
+
+async def otp_stop_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await guard(update):
+        return
+    global otp_task, otp_worker
+    if otp_worker:
+        otp_worker.stop.set()
+    if otp_task and not otp_task.done():
+        otp_task.cancel()
+    otp_task = None
+    await browser.close()
+    await update.message.reply_text("OTP farm stopped and browser closed.")
+
+
+async def otp_status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await guard(update):
+        return
+    if otp_worker:
+        await update.message.reply_text("OTP farm:\n" + json.dumps(otp_worker.last, indent=2)[:3900])
+    else:
+        await update.message.reply_text("OTP farm is not running.")
 
 
 LIVE_HTML = r"""<!doctype html>
@@ -1055,6 +1234,9 @@ def main() -> None:
     application.add_handler(CommandHandler("preset", preset_command))
     application.add_handler(CommandHandler("screenshot", screenshot_command))
     application.add_handler(CommandHandler("stop", stop_command))
+    application.add_handler(CommandHandler("otp", otp_command))
+    application.add_handler(CommandHandler("otpstop", otp_stop_command))
+    application.add_handler(CommandHandler("otpstatus", otp_status_command))
     application.add_handler(CommandHandler("create", create_command))
     application.add_handler(CommandHandler("loop", loop_command))
     if WEBHOOK_URL:

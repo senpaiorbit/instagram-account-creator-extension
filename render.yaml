@@ -10,6 +10,8 @@ services:
     envVars:
       - key: TELEGRAM_BOT_TOKEN
         sync: false
+      - key: BROWSER_MODE
+        value: "chromium"
       - key: ALLOWED_CHAT_ID
         value: "7183111659"
       - key: MAX_RETRIES

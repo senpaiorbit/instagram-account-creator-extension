@@ -2,3 +2,4 @@ playwright>=1.55
 python-telegram-bot>=21.6
 aiohttp>=3.9
 pyotp>=2.9
+playwright-stealth>=1.0.6
