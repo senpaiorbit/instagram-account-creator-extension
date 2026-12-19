@@ -206,3 +206,9 @@ async def main():
             print(("PASS  " if ok else "FAIL  ") + name)
         print("STEPS", steps)
 
+        print("RESULT:", sum(1 for _, ok in checks if ok), "/", len(checks))
+        await popup.evaluate("() => chrome.runtime.sendMessage({action:'fbFarm.stop'})")
+        await ctx.close()
+
+
+asyncio.run(main())
