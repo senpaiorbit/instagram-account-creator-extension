@@ -590,7 +590,16 @@ def _message_phones(messages: list[dict]) -> list[str]:
 
 
 async def _extension_otp_session() -> str:
+    global ext_session_id, ext_cursor
     await _extension_request("POST", "/api/v1/target", {"username": "EARNOTPPANELBOT"}, timeout=30)
+    if ext_session_id:
+        try:
+            await _extension_request("GET", f"/api/v1/sessions/{ext_session_id}", timeout=20)
+        except RuntimeError as exc:
+            if "session_not_found" not in str(exc):
+                raise
+            ext_session_id = ""
+            ext_cursor = 0
     return await extension_session()
 
 
