@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Account Creator (Browser Script)
 // @namespace    https://github.com/senpaiorbit/instagram-account-creator-extension
-// @version      1.53.3
+// @version      1.53.4
 // @description  Full Instagram Account Creator GUI for Instagram and Facebook. Loads the extension source from pinned GitHub raw URLs with @require.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -27,16 +27,16 @@
 // @connect      api.mail.tm
 // @connect      mail.cx
 // @connect      uqu.me
-// @require      https://raw.githubusercontent.com/senpaiorbit/instagram-account-creator-extension/v1.53.3/browser-shim.js
-// @require      https://raw.githubusercontent.com/senpaiorbit/instagram-account-creator-extension/v1.53.3/extracted/shared.js
-// @require      https://raw.githubusercontent.com/senpaiorbit/instagram-account-creator-extension/v1.53.3/extracted/pagemode.js
-// @require      https://raw.githubusercontent.com/senpaiorbit/instagram-account-creator-extension/v1.53.3/extracted/bridge.js
-// @require      https://raw.githubusercontent.com/senpaiorbit/instagram-account-creator-extension/v1.53.3/extracted/templates.js
-// @require      https://raw.githubusercontent.com/senpaiorbit/instagram-account-creator-extension/v1.53.3/extracted/background.js
-// @require      https://raw.githubusercontent.com/senpaiorbit/instagram-account-creator-extension/v1.53.3/extracted/content.js
-// @require      https://raw.githubusercontent.com/senpaiorbit/instagram-account-creator-extension/v1.53.3/extracted/facebook.js
-// @require      https://raw.githubusercontent.com/senpaiorbit/instagram-account-creator-extension/v1.53.3/extracted/fb_farm.js
-// @require      https://raw.githubusercontent.com/senpaiorbit/instagram-account-creator-extension/v1.53.3/browser-popup.js
+// @require      https://raw.githubusercontent.com/senpaiorbit/instagram-account-creator-extension/v1.53.4/browser-shim.js
+// @require      https://raw.githubusercontent.com/senpaiorbit/instagram-account-creator-extension/v1.53.4/extracted/shared.js
+// @require      https://raw.githubusercontent.com/senpaiorbit/instagram-account-creator-extension/v1.53.4/extracted/pagemode.js
+// @require      https://raw.githubusercontent.com/senpaiorbit/instagram-account-creator-extension/v1.53.4/extracted/bridge.js
+// @require      https://raw.githubusercontent.com/senpaiorbit/instagram-account-creator-extension/v1.53.4/extracted/templates.js
+// @require      https://raw.githubusercontent.com/senpaiorbit/instagram-account-creator-extension/v1.53.4/extracted/background.js
+// @require      https://raw.githubusercontent.com/senpaiorbit/instagram-account-creator-extension/v1.53.4/extracted/content.js
+// @require      https://raw.githubusercontent.com/senpaiorbit/instagram-account-creator-extension/v1.53.4/extracted/facebook.js
+// @require      https://raw.githubusercontent.com/senpaiorbit/instagram-account-creator-extension/v1.53.4/extracted/fb_farm.js
+// @require      https://raw.githubusercontent.com/senpaiorbit/instagram-account-creator-extension/v1.53.4/browser-popup.js
 // ==/UserScript==
 /*
  * Browser-script edition.
