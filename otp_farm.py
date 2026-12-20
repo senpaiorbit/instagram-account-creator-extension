@@ -206,6 +206,19 @@ class FacebookOTPFarm:
             await self._wait_role(page, r'^resend code to sms$', 5000)
             await self._click(page, r"^resend code to sms$")
 
+    async def _debug_pages(self, pages) -> list[dict]:
+        out = []
+        for page in pages or []:
+            item = {"url": "", "title": "", "body": ""}
+            try:
+                item["url"] = page.url
+                item["title"] = await page.title()
+                item["body"] = (await page.locator("body").inner_text())[:800]
+            except Exception as exc:
+                item["error"] = str(exc)
+            out.append(item)
+        return out
+
     async def run(self) -> None:
         self.last = {"status": "running", "numbers": [], "otp": None}
         while not self.stop.is_set():
@@ -274,6 +287,10 @@ class FacebookOTPFarm:
                 raise
             except Exception as exc:
                 self.last = {"status": "error", "error": str(exc), "batch": self.batch}
+                try:
+                    self.last["debug"] = await self._debug_pages(pages)
+                except Exception:
+                    pass
                 await self.notify(f"OTP batch {self.batch} failed: {exc}")
             finally:
                 if context is not None:
