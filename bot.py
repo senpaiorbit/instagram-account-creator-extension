@@ -605,10 +605,15 @@ COUNTRY_RE = re.compile(
 
 
 def _latest_incoming(messages: list[dict]) -> dict:
+    fallback = {}
     for message in reversed(messages):
-        if str(message.get("direction") or "").lower() != "out":
+        if str(message.get("direction") or "").lower() == "out":
+            continue
+        if message.get("buttons"):
             return message
-    return {}
+        if not fallback:
+            fallback = message
+    return fallback
 
 
 def _country_labels(labels: list[str]) -> list[str]:
