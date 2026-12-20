@@ -594,19 +594,54 @@ async def _extension_otp_session() -> str:
     return await extension_session()
 
 
+COUNTRY_RE = re.compile(
+    r"^(?:[^A-Za-z]*)(United|Germany|Italy|Bangladesh|Guinea|France|Spain|"
+    r"Netherlands|Poland|Portugal|Sweden|Norway|Denmark|Finland|Austria|Belgium|"
+    r"Switzerland|Ireland|Canada|Australia|India|Pakistan|Nigeria|Kenya|South Africa|"
+    r"Brazil|Mexico|Argentina|Turkey|Egypt|Morocco|Algeria|Tunisia|Indonesia|"
+    r"Philippines|Vietnam|Thailand|Malaysia|Singapore|Japan|South Korea|Yemen|Namibia)\b",
+    re.I,
+)
+
+
+def _latest_incoming(messages: list[dict]) -> dict:
+    for message in reversed(messages):
+        if str(message.get("direction") or "").lower() != "out":
+            return message
+    return {}
+
+
+def _country_labels(labels: list[str]) -> list[str]:
+    return [label for label in labels if COUNTRY_RE.match(label)]
+
+
+def _latest_assigned(messages: list[dict]) -> tuple[list[str], str]:
+    for message in reversed(messages):
+        text = str(message.get("text") or "")
+        if "Numbers Assigned" in text or "waiting for OTP" in text.lower():
+            numbers = _message_phones([message])
+            if len(numbers) >= 3:
+                return numbers, text
+    return [], ""
+
+
 async def otp_numbers() -> dict:
     session_id = await _extension_otp_session()
     await extension_command("/start", timeout=25)
     messages = await _extension_message_list(session_id)
-    countries = [
-        label for label in _message_buttons(messages)
-        if re.match(r"^(?:[^A-Za-z]*)(United|Germany|Italy|Bangladesh|Guinea|France|Spain|"
-                    r"Netherlands|Poland|Portugal|Sweden|Norway|Denmark|Finland|Austria|Belgium|"
-                    r"Switzerland|Ireland|Canada|Australia|India|Pakistan|Nigeria|Kenya|South Africa|"
-                    r"Brazil|Mexico|Argentina|Turkey|Egypt|Morocco|Algeria|Tunisia|Indonesia|"
-                    r"Philippines|Vietnam|Thailand|Malaysia|Singapore|Japan|South Korea|Yemen|Namibia)\b",
-                    label, re.I)
-    ]
+    latest = _latest_incoming(messages)
+    countries = _country_labels(_message_buttons([latest]))
+    if not countries:
+        change = next(
+            (label for label in _message_buttons([latest]) if re.search(r"change country", label, re.I)),
+            "",
+        )
+        if change:
+            await _extension_flow([{"action": "click", "label": change, "wait_seconds": 10}], timeout=90)
+            await asyncio.sleep(2)
+            messages = await _extension_message_list(session_id)
+            latest = _latest_incoming(messages)
+            countries = _country_labels(_message_buttons([latest]))
     if not countries:
         raise RuntimeError("The panel did not show a country menu")
     country = random.choice(countries)
@@ -614,12 +649,14 @@ async def otp_numbers() -> dict:
         [{"action": "click", "label": country, "wait_seconds": 20}],
         timeout=90,
     )
-    await asyncio.sleep(1)
+    await asyncio.sleep(2)
+    messages = await _extension_message_list(session_id)
+    numbers, status_text = _latest_assigned(messages)
     status = await otp_status()
-    numbers = list(status.get("numbers") or [])
-    status_text = status.get("text", "")
     if len(numbers) < 3:
-        messages = await _extension_message_list(session_id)
+        numbers = list(status.get("numbers") or [])
+        status_text = status.get("text", "")
+    if len(numbers) < 3:
         numbers = _message_phones(messages)
     if len(numbers) < 3:
         raise RuntimeError("The panel returned fewer than three numbers")
