@@ -315,10 +315,12 @@ class FacebookOTPFarm:
 
                 await asyncio.gather(*(self.submit(page, phone, data)
                                        for page, phone, data in zip(pages, numbers, accounts)))
-                self.last["code_pages"] = sum(
-                    1 for page in pages
-                    if await page.locator('input[aria-label="Confirmation code"], input[placeholder="Confirmation code"]').count()
-                )
+                code_pages = []
+                for page in pages:
+                    code_pages.append(await page.locator(
+                        'input[aria-label="Confirmation code"], input[placeholder="Confirmation code"]'
+                    ).count())
+                self.last["code_pages"] = sum(1 for count in code_pages if count)
                 await self.notify(
                     f"{self.last['code_pages']} of {self.windows} windows are on the SMS code page. "
                     "Waiting for the first OTP…"
