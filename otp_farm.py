@@ -219,7 +219,12 @@ class FacebookOTPFarm:
             await self._reject(page)
             raise RuntimeError("Name page did not appear")
         await self._fill(page, name_selector, data["first"])
-        await self._fill(page, 'input[aria-label="Last name"], input[placeholder="Last name"], input[name="last_name"]', data["last"])
+        await self._fill(
+            page,
+            'input[aria-label="Last name"], input[aria-label="Surname"], '
+            'input[placeholder="Last name"], input[placeholder="Surname"], input[name="last_name"]',
+            data["last"],
+        )
         await self._next(page)
 
         if not await self._wait(page, 'input[aria-label^="Birthday"], input[type="date"], input[aria-label="Month"], select[aria-label="Month"]'):
