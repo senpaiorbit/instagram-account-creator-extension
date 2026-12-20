@@ -340,8 +340,8 @@ class FacebookOTPFarm:
             try:
                 batch = await self.numbers()
                 numbers = list(batch.get("numbers") or [])[: self.windows]
-                if len(numbers) < self.windows:
-                    raise RuntimeError("The panel returned fewer than three numbers")
+                if not numbers:
+                    raise RuntimeError("The panel returned no numbers")
                 code = country_code(batch.get("country", ""))
                 context, pages, proxy = await self._open_context(code)
                 self.pages = pages
@@ -360,9 +360,20 @@ class FacebookOTPFarm:
                     + f"\nProxy: {proxy or 'direct fallback'}"
                 )
 
-                accounts = [account() for _ in range(self.windows)]
-                await asyncio.gather(*(self.prepare(page, data) for page, data in zip(pages, accounts)))
-                await self.notify(f"OTP batch {self.batch}: three windows reached the mobile number page.")
+                accounts = [account() for _ in numbers]
+                active = []
+                for page, data in zip(pages, accounts):
+                    try:
+                        await self.prepare(page, data)
+                        active.append((page, data))
+                    except Exception as exc:
+                        await self.notify(f"OTP batch {self.batch}: one window failed before a number: {exc}")
+                if not active:
+                    raise RuntimeError("No window reached the mobile number page")
+                pages = [page for page, _ in active]
+                accounts = [data for _, data in active]
+                numbers = numbers[:len(pages)]
+                await self.notify(f"OTP batch {self.batch}: {len(pages)} window(s) reached the mobile number page.")
 
                 self.last.update({
                     "status": "waiting_otp",
@@ -377,8 +388,10 @@ class FacebookOTPFarm:
                     + f"\nSTATUS OTPs: {batch.get('otp_count', 0)}"
                 )
 
-                await asyncio.gather(*(self.submit(page, phone, data)
-                                       for page, phone, data in zip(pages, numbers, accounts)))
+                await asyncio.gather(
+                    *(self.submit(page, phone, data) for page, phone, data in zip(pages, numbers, accounts)),
+                    return_exceptions=True,
+                )
                 code_pages = []
                 for page in pages:
                     code_pages.append(await page.locator(
@@ -386,9 +399,12 @@ class FacebookOTPFarm:
                     ).count())
                 self.last["code_pages"] = sum(1 for count in code_pages if count)
                 await self.notify(
-                    f"{self.last['code_pages']} of {self.windows} windows are on the SMS code page. "
+                    f"{self.last['code_pages']} of {len(pages)} windows are on the SMS code page. "
                     "Waiting for the first OTP…"
                 )
+                if not self.last["code_pages"]:
+                    await self.notify("No window reached the SMS code page; requesting new numbers.")
+                    continue
                 for index, page in enumerate(pages):
                     await self._shot(page, f"Batch {self.batch} · window {index + 1}\n" + await self._describe(page))
 
@@ -423,7 +439,7 @@ class FacebookOTPFarm:
                     await asyncio.sleep(1.5)
                 else:
                     await self.notify(
-                        f"No OTP in {self.otp_timeout} seconds. Resetting all three windows for new numbers."
+                        f"No OTP in {self.otp_timeout} seconds. Resetting the windows for new numbers."
                     )
             except asyncio.CancelledError:
                 raise
