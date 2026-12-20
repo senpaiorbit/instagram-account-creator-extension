@@ -330,6 +330,7 @@ class FacebookOTPFarm:
         while not self.stop.is_set():
             context = None
             pages = []
+            proxy = None
             self.batch += 1
             try:
                 batch = await self.numbers()
@@ -422,6 +423,8 @@ class FacebookOTPFarm:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                if proxy:
+                    self.proxies.mark_bad(proxy)
                 self.last = {"status": "error", "error": str(exc), "batch": self.batch}
                 try:
                     self.last["debug"] = await self._debug_pages(pages)
