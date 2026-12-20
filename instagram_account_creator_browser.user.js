@@ -2,10 +2,15 @@
 // @name         Instagram Account Creator (Browser Script)
 // @namespace    https://github.com/senpaiorbit/instagram-account-creator-extension
 // @version      1.53.1
-// @description  Runs the Instagram Account Creator flows from a userscript/console script. Loads the extension source from GitHub raw URLs.
+// @description  Runs the full Instagram Account Creator GUI from a userscript. Loads the extension source and popup from GitHub raw URLs.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
 // @match        https://accountscenter.instagram.com/*
+// @match        https://www.facebook.com/*
+// @match        https://facebook.com/*
+// @match        https://m.facebook.com/*
+// @match        https://*.facebook.com/*
+// @match        https://accountscenter.facebook.com/*
 // @run-at       document-idle
 // @noframes
 // @grant        GM_xmlhttpRequest
@@ -45,7 +50,7 @@
   const VERSION = "1.53.1";
   const REPO = "senpaiorbit/instagram-account-creator-extension";
   const BASE = "https://raw.githubusercontent.com/" + REPO + "/v" + VERSION + "/extracted/";
-  const FILES = ["shared.js", "pagemode.js", "bridge.js", "templates.js", "background.js", "content.js"];
+  const FILES = ["shared.js", "pagemode.js", "bridge.js", "templates.js", "background.js", "content.js", "facebook.js", "fb_farm.js", "popup.html", "popup.js"];
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -609,6 +614,106 @@
   });
 
   /* ------------------------------------------------------------------ *
+   *  full in-page GUI (popup.html + popup.js)
+   * ------------------------------------------------------------------ */
+
+  let fullMenuHost = null;
+  let fullMenuFrame = null;
+
+  const openFullMenu = async () => {
+    if (!fullMenuHost) {
+      fullMenuHost = document.createElement("div");
+      fullMenuHost.id = "igb-fullmenu-host";
+      fullMenuHost.style.cssText =
+        "all:initial;position:fixed;right:14px;top:14px;z-index:2147483647;" +
+        "width:min(420px,calc(100vw - 28px));height:min(640px,calc(100vh - 28px));" +
+        "pointer-events:auto;";
+
+      fullMenuFrame = document.createElement("iframe");
+      fullMenuFrame.title = "Instagram Account Creator full menu";
+      fullMenuFrame.style.cssText =
+        "width:100%;height:100%;border:0;border-radius:14px;background:#0b0b0d;" +
+        "box-shadow:0 18px 60px rgba(0,0,0,.65);display:block;";
+      fullMenuHost.appendChild(fullMenuFrame);
+
+      const close = document.createElement("button");
+      close.type = "button";
+      close.textContent = "✕";
+      close.setAttribute("aria-label", "Close full menu");
+      close.style.cssText =
+        "all:initial;position:absolute;right:-8px;top:-8px;width:30px;height:30px;" +
+        "border-radius:50%;background:#dc2626;color:#fff;font:700 16px/30px sans-serif;" +
+        "text-align:center;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.45);";
+      close.addEventListener("click", (event) => {
+        event.stopPropagation();
+        fullMenuHost.style.display = "none";
+        const reopen = document.getElementById("igb-fullmenu-reopen");
+        if (reopen) reopen.style.display = "flex";
+      });
+      fullMenuHost.appendChild(close);
+
+      const reopen = document.createElement("button");
+      reopen.id = "igb-fullmenu-reopen";
+      reopen.type = "button";
+      reopen.textContent = "⚙️";
+      reopen.title = "Open full menu";
+      reopen.style.cssText =
+        "all:initial;position:fixed;right:14px;top:14px;z-index:2147483647;" +
+        "width:46px;height:46px;border-radius:50%;background:#111827;color:#fff;" +
+        "border:1px solid rgba(255,255,255,.2);display:none;align-items:center;" +
+        "justify-content:center;font-size:22px;cursor:pointer;box-shadow:0 8px 30px rgba(0,0,0,.5);";
+      reopen.addEventListener("click", () => {
+        fullMenuHost.style.display = "block";
+        reopen.style.display = "none";
+      });
+      document.documentElement.appendChild(reopen);
+      document.documentElement.appendChild(fullMenuHost);
+    }
+
+    fullMenuHost.style.display = "block";
+    const reopen = document.getElementById("igb-fullmenu-reopen");
+    if (reopen) reopen.style.display = "none";
+
+    if (fullMenuFrame.dataset.ready === "1") return;
+    const html = await loadSource("popup.html");
+    const clean = html.replace(/<script\b[^>]*src=["']popup\.js["'][^>]*>\s*<\/script>/gi, "");
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => resolve(), 5000);
+      fullMenuFrame.onload = () => { clearTimeout(timer); resolve(); };
+      fullMenuFrame.onerror = () => { clearTimeout(timer); reject(new Error("popup iframe failed to load")); };
+      fullMenuFrame.srcdoc = clean;
+    });
+    const popupCode = await loadSource("popup.js");
+    fullMenuFrame.contentWindow.Function("chrome", popupCode)(makeChrome("popup"));
+    if (/(^|\.)facebook\.com$/i.test(location.hostname)) {
+      const facebookTab = fullMenuFrame.contentDocument.querySelector("nav.tabs button[data-tab='facebook']");
+      if (facebookTab) facebookTab.click();
+    }
+    fullMenuFrame.dataset.ready = "1";
+  };
+
+  const openFloatingMenu = async () => {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const igHost = document.getElementById("ig-mod-host");
+      if (igHost && igHost.shadowRoot) {
+        const fab = igHost.shadowRoot.getElementById("fab");
+        const panel = igHost.shadowRoot.getElementById("panel");
+        if (fab && panel && panel.hidden) { fab.click(); return true; }
+        if (fab) return true;
+      }
+      const fbRoot = document.getElementById("fb-menu-root");
+      if (fbRoot) {
+        const fab = fbRoot.querySelector("#fab");
+        const panel = fbRoot.querySelector("#panel");
+        if (fab && panel && panel.hidden) { fab.click(); return true; }
+        if (fab) return true;
+      }
+      await sleep(250);
+    }
+    return false;
+  };
+
+  /* ------------------------------------------------------------------ *
    *  boot the extension source
    * ------------------------------------------------------------------ */
 
@@ -619,15 +724,35 @@
       const bridge = await loadSource("bridge.js");
       const templates = await loadSource("templates.js");
       const background = await loadSource("background.js");
-      const content = await loadSource("content.js");
 
       runSource(shared, [], []);
       runSource(pagemode, [], []);
       runSource(bridge, ["chrome", "fetch"], [makeChrome("background"), gmFetch]);
       runSource(templates, [], []);
       runSource(background, ["chrome", "importScripts", "fetch"], [makeChrome("background"), () => {}, gmFetch]);
-      runSource(content, ["chrome", "fetch"], [makeChrome("content"), gmFetch]);
+
+      const host = location.hostname;
+      const isInstagram = /(^|\.)instagram\.com$/i.test(host);
+      const isFacebook = /(^|\.)facebook\.com$/i.test(host);
+
+      if (isInstagram) {
+        const content = await loadSource("content.js");
+        runSource(content, ["chrome", "fetch"], [makeChrome("content"), gmFetch]);
+      }
+      if (isFacebook) {
+        const facebook = await loadSource("facebook.js");
+        const farm = await loadSource("fb_farm.js");
+        runSource(facebook, ["chrome", "fetch"], [makeChrome("content"), gmFetch]);
+        runSource(farm, ["chrome", "fetch"], [makeChrome("content"), gmFetch]);
+      }
+
       console.log("[IG browser script] loaded extension source " + VERSION);
+      try {
+        await openFullMenu();
+      } catch (menuError) {
+        console.warn("[IG browser script] full menu failed:", menuError);
+        await openFloatingMenu();
+      }
     } catch (error) {
       console.error("[IG browser script] failed to load extension source:", error);
       try {
