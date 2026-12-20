@@ -14,6 +14,8 @@ import re
 import time
 from typing import Awaitable, Callable
 
+from proxy_pool import ProxyPool, country_code
+
 MOBILE_UA = (
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -78,23 +80,55 @@ class FacebookOTPFarm:
         self.seen: set[str] = set()
         self.batch = 0
         self.pages: list = []
+        self.proxies = ProxyPool()
         self.last: dict = {"status": "idle", "numbers": [], "otp": None}
 
-    async def _new_context(self):
+    async def _new_context(self, proxy: str | None = None):
         await self.browser.ensure()
-        context = await self.browser.browser.new_context(
-            viewport={"width": 420, "height": 900},
-            locale="en-US",
-            timezone_id="America/New_York",
-            user_agent=MOBILE_UA,
-            extra_http_headers={"Accept-Language": "en-US,en;q=0.9"},
-        )
-        pages = [await context.new_page() for _ in range(self.windows)]
-        for page in pages:
-            await self.browser._apply_stealth(page)
-            await page.goto(SIGNUP_URL, wait_until="domcontentloaded", timeout=60000)
-            await page.wait_for_timeout(1200)
-        return context, pages
+        options = {
+            "viewport": {"width": 420, "height": 900},
+            "locale": "en-US",
+            "timezone_id": "America/New_York",
+            "user_agent": MOBILE_UA,
+            "extra_http_headers": {"Accept-Language": "en-US,en;q=0.9"},
+        }
+        if proxy:
+            options["proxy"] = {"server": proxy}
+        context = await self.browser.browser.new_context(**options)
+        pages = []
+        try:
+            pages = [await context.new_page() for _ in range(self.windows)]
+            for page in pages:
+                await self.browser._apply_stealth(page)
+                await page.goto(SIGNUP_URL, wait_until="domcontentloaded", timeout=60000)
+                await page.wait_for_timeout(1200)
+            return context, pages
+        except Exception:
+            try:
+                await context.close()
+            except Exception:
+                pass
+            raise
+
+    async def _open_context(self, code: str):
+        tried: set[str] = set()
+        for _ in range(3):
+            proxy = await self.proxies.acquire(code, exclude=tried) if code else None
+            if not proxy:
+                if not tried:
+                    await self.notify(
+                        f"No working free {code or 'country'} proxy found; using direct fallback."
+                    )
+                break
+            tried.add(proxy)
+            try:
+                context, pages = await self._new_context(proxy)
+                return context, pages, proxy
+            except Exception as exc:
+                self.proxies.mark_bad(proxy)
+                await self.notify(f"Free proxy {proxy} failed; trying another. {exc}")
+        context, pages = await self._new_context(None)
+        return context, pages, None
 
     async def _body(self, page) -> str:
         try:
@@ -298,16 +332,32 @@ class FacebookOTPFarm:
             pages = []
             self.batch += 1
             try:
-                context, pages = await self._new_context()
-                self.pages = pages
-                accounts = [account() for _ in range(self.windows)]
-                await asyncio.gather(*(self.prepare(page, data) for page, data in zip(pages, accounts)))
-                await self.notify(f"OTP batch {self.batch}: three windows reached the mobile number page.")
-
                 batch = await self.numbers()
                 numbers = list(batch.get("numbers") or [])[: self.windows]
                 if len(numbers) < self.windows:
                     raise RuntimeError("The panel returned fewer than three numbers")
+                code = country_code(batch.get("country", ""))
+                context, pages, proxy = await self._open_context(code)
+                self.pages = pages
+                self.last.update({
+                    "status": "running",
+                    "batch": self.batch,
+                    "country": batch.get("country"),
+                    "country_code": code,
+                    "proxy": proxy,
+                    "numbers": numbers,
+                    "status_text": batch.get("status_text", ""),
+                })
+                await self.notify(
+                    f"Batch {self.batch} · {batch.get('country', 'unknown')} · "
+                    + ", ".join(numbers)
+                    + f"\nProxy: {proxy or 'direct fallback'}"
+                )
+
+                accounts = [account() for _ in range(self.windows)]
+                await asyncio.gather(*(self.prepare(page, data) for page, data in zip(pages, accounts)))
+                await self.notify(f"OTP batch {self.batch}: three windows reached the mobile number page.")
+
                 self.last.update({
                     "status": "waiting_otp",
                     "batch": self.batch,
