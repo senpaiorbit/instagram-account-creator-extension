@@ -77,6 +77,7 @@ class FacebookOTPFarm:
         self.stop = asyncio.Event()
         self.seen: set[str] = set()
         self.batch = 0
+        self.pages: list = []
         self.last: dict = {"status": "idle", "numbers": [], "otp": None}
 
     async def _new_context(self):
@@ -292,6 +293,7 @@ class FacebookOTPFarm:
             self.batch += 1
             try:
                 context, pages = await self._new_context()
+                self.pages = pages
                 accounts = [account() for _ in range(self.windows)]
                 await asyncio.gather(*(self.prepare(page, data) for page, data in zip(pages, accounts)))
                 await self.notify(f"OTP batch {self.batch}: three windows reached the mobile number page.")
@@ -373,6 +375,7 @@ class FacebookOTPFarm:
                 for index, page in enumerate(pages):
                     await self._shot(page, f"Batch {self.batch} · error · window {index + 1}\n" + await self._describe(page))
             finally:
+                self.pages = []
                 if context is not None:
                     try:
                         await context.close()

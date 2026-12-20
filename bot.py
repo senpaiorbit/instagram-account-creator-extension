@@ -1273,6 +1273,23 @@ async def run_webhook(application: Application) -> None:
             "last": otp_worker.last if otp_worker else None,
         })
 
+    async def otp_screens(request):
+        if not live_ok(request.match_info["secret"]):
+            return web.Response(status=403)
+        pages = list(otp_worker.pages) if otp_worker else []
+        shots = []
+        for index, page in enumerate(pages):
+            try:
+                image = await page.screenshot(type="png", timeout=15000)
+                shots.append({
+                    "window": index + 1,
+                    "url": page.url,
+                    "image": base64.b64encode(image).decode("ascii"),
+                })
+            except Exception as exc:
+                shots.append({"window": index + 1, "error": str(exc)})
+        return web.json_response({"count": len(shots), "shots": shots})
+
     async def otp_stop(request):
         if not live_ok(request.match_info["secret"]):
             return web.Response(status=403)
@@ -1305,6 +1322,7 @@ async def run_webhook(application: Application) -> None:
     app.router.add_post("/live/{secret}/type", live_type)
     app.router.add_post("/otp/{secret}/start", otp_start)
     app.router.add_get("/otp/{secret}/status", otp_state)
+    app.router.add_get("/otp/{secret}/screens", otp_screens)
     app.router.add_post("/otp/{secret}/stop", otp_stop)
     app.router.add_post(path, telegram)
     runner = web.AppRunner(app)
