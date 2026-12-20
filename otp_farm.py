@@ -226,15 +226,20 @@ class FacebookOTPFarm:
             await self._next(page)
 
         if await self._wait_role(page, r"^send code via sms$", 18000):
-            await self._click(page, r"^send code via sms$", role="radio")
+            try:
+                await page.get_by_text(re.compile(r"^send code via sms$", re.I)).first.click(timeout=8000)
+            except Exception:
+                await self._click(page, r"^send code via sms$", role="radio")
+            await page.wait_for_timeout(1500)
             await self._click(page, r"^continue$")
+            await page.wait_for_timeout(1500)
         else:
             if REJECT_RE.search(await self._body(page)):
                 return
             body = (await self._body(page))[:500].replace("\n", " / ")
             raise RuntimeError(f"SMS confirmation page did not appear | {page.url} | {body}")
 
-        if not await self._wait(page, 'input[aria-label="Confirmation code"], input[placeholder="Confirmation code"]', 18000):
+        if not await self._wait(page, 'input[aria-label="Confirmation code"], input[placeholder="Confirmation code"]', 40000):
             await self._reject(page)
             raise RuntimeError("Confirmation-code page did not appear")
 
