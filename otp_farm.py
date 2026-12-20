@@ -59,8 +59,8 @@ class FacebookOTPFarm:
         notify: Callable[[str], Awaitable[None]],
         *,
         windows: int = 3,
-        otp_timeout: int = 90,
-        resend_every: int = 10,
+        otp_timeout: int = 240,
+        resend_every: int = 30,
         status_every: int = 30,
     ) -> None:
         self.browser = browser
@@ -294,7 +294,14 @@ class FacebookOTPFarm:
 
                 await asyncio.gather(*(self.submit(page, phone, data)
                                        for page, phone, data in zip(pages, numbers, accounts)))
-                await self.notify("All three numbers are on the SMS code page. Waiting for the first OTP…")
+                self.last["code_pages"] = sum(
+                    1 for page in pages
+                    if await page.locator('input[aria-label="Confirmation code"], input[placeholder="Confirmation code"]').count()
+                )
+                await self.notify(
+                    f"{self.last['code_pages']} of {self.windows} windows are on the SMS code page. "
+                    "Waiting for the first OTP…"
+                )
 
                 deadline = time.monotonic() + self.otp_timeout
                 last_resend = 0.0
