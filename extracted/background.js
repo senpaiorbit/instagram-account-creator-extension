@@ -10,6 +10,9 @@
 
 importScripts("bridge.js", "templates.js");
 
+const chrome = globalThis.__igbChromeBackground || globalThis.chrome;
+const igFetch = globalThis.__igbFetch || globalThis.fetch;
+
 Bridge.installTemplates(globalThis.BRIDGE_TEMPLATES || {}).catch(() => {});
 
 const logs = [];
@@ -194,7 +197,7 @@ const istUnwrap = (v) => {
 
 /** GET the inbox page: CSRF token + one snapshot per Livewire component. */
 const istPage = async () => {
-  const res = await fetch(IST.page, {
+  const res = await igFetch(IST.page, {
     credentials: "include",
     cache: "no-store",
     headers: { Accept: "text/html,application/xhtml+xml" },
@@ -229,7 +232,7 @@ const istCall = async (token, comp, updates, method, params) => {
       },
     ],
   };
-  const res = await fetch(IST.base + "/livewire/update", {
+  const res = await igFetch(IST.base + "/livewire/update", {
     method: "POST",
     credentials: "include",
     headers: {
@@ -447,7 +450,7 @@ const readInstaTab = async (opts = {}) => {
 /* ---------------- temp.tf (JSON API) ---------------- */
 
 const tempTfNew = async () => {
-  const res = await fetch("https://temp.tf/api/account?providers=outlook&dot=0&plus=1", {
+  const res = await igFetch("https://temp.tf/api/account?providers=outlook&dot=0&plus=1", {
     headers: { Referer: "https://temp.tf/" },
   });
   const data = await res.json();
@@ -455,7 +458,7 @@ const tempTfNew = async () => {
 };
 
 const tempTfInbox = async (email) => {
-  const res = await fetch("https://temp.tf/api/check", {
+  const res = await igFetch("https://temp.tf/api/check", {
     method: "POST",
     headers: { "Content-Type": "application/json", Referer: "https://temp.tf/" },
     body: JSON.stringify({ email, wait: false }),
@@ -472,7 +475,7 @@ const tempTfInbox = async (email) => {
 /* ---------------- mail.tm (REST API) ---------------- */
 
 const mailTmNew = async () => {
-  const res = await fetch("https://api.mail.tm/domains", { headers: { Accept: "application/json" } });
+  const res = await igFetch("https://api.mail.tm/domains", { headers: { Accept: "application/json" } });
   const data = await res.json();
   const list = Array.isArray(data) ? data : data["hydra:member"] || [];
   const domain = (list.find((d) => d.isActive) || list[0] || {}).domain;
@@ -481,7 +484,7 @@ const mailTmNew = async () => {
   for (let attempt = 0; attempt < 4; attempt++) {
     const address = animalMailUser() + "@" + domain;
     const password = rand(18) + "Aa1";
-    const created = await fetch("https://api.mail.tm/accounts", {
+    const created = await igFetch("https://api.mail.tm/accounts", {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ address, password }),
@@ -493,7 +496,7 @@ const mailTmNew = async () => {
 
 const mailTmToken = async (box) => {
   if (!box || !box.email || !box.password) return "";
-  const res = await fetch("https://api.mail.tm/token", {
+  const res = await igFetch("https://api.mail.tm/token", {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({ address: box.email, password: box.password }),
@@ -508,7 +511,7 @@ const mailTmInbox = async (box) => {
   if (!token) throw new Error("mail.tm login failed");
   const auth = { Authorization: "Bearer " + token, Accept: "application/json" };
 
-  const res = await fetch("https://api.mail.tm/messages", { headers: auth });
+  const res = await igFetch("https://api.mail.tm/messages", { headers: auth });
   const data = await res.json();
   const list = Array.isArray(data) ? data : data["hydra:member"] || [];
 
@@ -516,7 +519,7 @@ const mailTmInbox = async (box) => {
   for (const m of list.slice(0, 8)) {
     let text = [m.subject, m.intro].filter(Boolean).join("\n");
     try {
-      const full = await (await fetch("https://api.mail.tm/messages/" + m.id, { headers: auth })).json();
+      const full = await (await igFetch("https://api.mail.tm/messages/" + m.id, { headers: auth })).json();
       const html = Array.isArray(full.html) ? full.html.join("\n") : full.html || "";
       const plain = Array.isArray(full.text) ? full.text.join("\n") : full.text || "";
       text += "\n" + plain + "\n" + stripHtml(html);
@@ -549,7 +552,7 @@ const mailcxClient = async () => {
 
 const mailcxFetch = async (path, opts = {}, attempt = 0) => {
   const client = await mailcxClient();
-  const res = await fetch(MAILCX.base + path, {
+  const res = await igFetch(MAILCX.base + path, {
     ...opts,
     cache: "no-store",
     headers: {
@@ -879,7 +882,7 @@ const backendFetch = async (base, key, path, opts = {}) => {
     const headers = { Accept: "application/json", "X-Client-Id": BACKEND_CLIENT_ID };
     if (key) headers["X-Key"] = key;
     if (opts.body !== undefined) headers["Content-Type"] = "application/json";
-    const res = await fetch(base + path, {
+    const res = await igFetch(base + path, {
       method: opts.method || "GET",
       headers,
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),

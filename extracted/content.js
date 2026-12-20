@@ -18,6 +18,8 @@
 (() => {
   "use strict";
 
+  if (!/(^|\.)instagram\.com$/i.test(location.hostname)) return;
+  const chrome = globalThis.__igbChromeContent || globalThis.chrome;
   if (window.__igCreatorLoaded) return;
   window.__igCreatorLoaded = true;
 

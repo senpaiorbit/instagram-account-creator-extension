@@ -7,6 +7,8 @@
  */
 
 (() => {
+  if (!/(^|\.)facebook\.com$/i.test(location.hostname)) return;
+  const chrome = globalThis.__igbChromeContent || globalThis.chrome;
   const FB_SIGNUP = "https://www.facebook.com/reg/";
   const FB_TWOFA_URL = "https://www.facebook.com/security/2fac/setup/intro/";
   const CODE_WAIT_MS = 40000;

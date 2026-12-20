@@ -6,6 +6,8 @@
  * templates.js. A legacy fallback keeps older backend deployments working.
  */
 (() => {
+  const chrome = globalThis.__igbChromeBackground || globalThis.chrome;
+  const igFetch = globalThis.__igbFetch || globalThis.fetch;
   const DEFAULT_URL = "https://telegram-userbot-bridge-dhcr.onrender.com";
   const DEFAULT_KEY = "gbdgHI98RD7cDhts6uzlrjcr_aL-aLe60LaYJhUjh9jZL5o0lZj3uY-7gaONq_YE";
   const DEFAULT_TWOFA = "rnd_XKCMd5WEk1pekpjGO1uvohiBOEpB";
@@ -73,7 +75,7 @@
       if (opts.wait) headers.Wait = String(opts.wait);
       if (opts.msg !== undefined) headers.Msg = encodeURIComponent(String(opts.msg));
       if (opts.body !== undefined) headers["Content-Type"] = "application/json";
-      const res = await fetch(cfg.url + path, {
+      const res = await igFetch(cfg.url + path, {
         method: opts.method || "GET",
         headers,
         body: opts.body === undefined ? undefined : JSON.stringify(opts.body),

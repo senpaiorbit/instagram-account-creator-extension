@@ -7,6 +7,8 @@
  * background resets all windows after the first OTP or the batch timeout.
  */
 (() => {
+  if (!/(^|\.)facebook\.com$/i.test(location.hostname)) return;
+  const chrome = globalThis.__igbChromeContent || globalThis.chrome;
   const Shared = window.IGShared;
   if (!Shared) return;
   const {
