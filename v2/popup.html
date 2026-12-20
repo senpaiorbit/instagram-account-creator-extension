@@ -1,0 +1,654 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>IG Cookie Creator 2.0 Beta</title>
+<style>
+  :root {
+    --bg: #0b0b0d;
+    --card: #151517;
+    --card-2: #1b1b1e;
+    --line: #29292e;
+    --line-soft: #232327;
+    --text: #f4f4f6;
+    --muted: #9a9aa1;
+    --dim: #6f6f77;
+    --blue: #0a84ff;
+    --green: #2fd27a;
+    --red: #ff6b6b;
+    --grad: linear-gradient(135deg, #f9ce34, #ee2a7b 52%, #6228d7);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    width: 400px;
+    max-height: 600px;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ---------- header ---------- */
+  header {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 14px 16px 12px;
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .logo {
+    width: 32px; height: 32px; flex: 0 0 32px;
+    border-radius: 10px;
+    background: #20242b;
+    border: 1px solid #303641;
+    color: #dce5f2;
+    display: grid; place-items: center;
+    font-size: 11px; font-weight: 700; letter-spacing: .3px;
+  }
+  .titles { flex: 1; min-width: 0; }
+  h1 { font-size: 14.5px; font-weight: 700; letter-spacing: -0.2px; }
+  .sub { font-size: 11px; color: var(--dim); margin-top: 1px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 10.5px; font-weight: 600; letter-spacing: .3px;
+    padding: 4px 9px; border-radius: 999px;
+    background: rgba(255,255,255,.06); color: var(--muted);
+    border: 1px solid var(--line);
+  }
+  .chip .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--dim); }
+  .chip.run { color: var(--green); border-color: rgba(47,210,122,.35); background: rgba(47,210,122,.1); }
+  .chip.run .dot { background: var(--green); }
+
+  /* ---------- tabs ---------- */
+  nav.tabs {
+    display: flex;
+    gap: 3px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line-soft);
+    background: #0e0e10;
+  }
+  nav.tabs button {
+    flex: 1;
+    padding: 7px 4px;
+    font: inherit; font-size: 11.5px; font-weight: 600;
+    color: var(--dim);
+    background: transparent;
+    border: 0; border-radius: 8px;
+    cursor: pointer;
+    transition: background .15s ease, color .15s ease;
+  }
+  nav.tabs button:hover { color: var(--muted); background: rgba(255,255,255,.04); }
+  nav.tabs button.active { color: var(--text); background: var(--card-2); }
+
+  /* ---------- panes ---------- */
+  main { flex: 1; overflow-y: auto; padding: 12px; }
+  main::-webkit-scrollbar { width: 8px; }
+  main::-webkit-scrollbar-thumb { background: #2e2e33; border-radius: 8px; }
+  section[data-pane] { display: none; }
+  section[data-pane].active { display: block; }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 13px;
+    padding: 13px;
+    margin-bottom: 10px;
+  }
+  .card:last-child { margin-bottom: 0; }
+  .card-head {
+    display: flex; align-items: center; gap: 8px;
+    margin-bottom: 11px;
+  }
+  .card-head h2 {
+    font-size: 12px; font-weight: 600;
+    letter-spacing: 0; text-transform: none;
+    color: var(--text);
+  }
+  .badge {
+    font-size: 10px; font-weight: 600;
+    padding: 2px 7px; border-radius: 999px;
+    background: rgba(255,255,255,.07); color: var(--muted);
+  }
+  .badge.green { background: rgba(47,210,122,.14); color: var(--green); }
+  .badge.grey { background: rgba(255,255,255,.07); color: var(--dim); }
+  .spacer { flex: 1; }
+
+  /* ---------- fields ---------- */
+  .field { margin-bottom: 10px; }
+  .field:last-child { margin-bottom: 0; }
+  label.lbl {
+    display: block;
+    font-size: 11px; font-weight: 500;
+    color: var(--muted); margin-bottom: 5px;
+  }
+  input[type="text"], input[type="password"], input[type="number"], textarea, select {
+    width: 100%;
+    padding: 9px 11px;
+    font: inherit; font-size: 12.5px;
+    color: var(--text);
+    background: #0e0e10;
+    border: 1px solid #303036;
+    border-radius: 9px;
+    outline: none;
+    transition: border-color .15s ease, box-shadow .15s ease;
+  }
+  input:focus, textarea:focus, select:focus {
+    border-color: var(--blue);
+    box-shadow: 0 0 0 3px rgba(10,132,255,.16);
+  }
+  input::placeholder, textarea::placeholder { color: #5c5c64; }
+  input:disabled { opacity: .55; }
+  select {
+    appearance: none; -webkit-appearance: none;
+    padding-right: 30px;
+    background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath fill='%239a9aa1' d='M0 0h10L5 6z'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 11px center;
+    cursor: pointer;
+  }
+  textarea { resize: vertical; font-size: 12px; line-height: 1.5; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; min-width: 0; }
+  .row.tight { gap: 6px; }
+
+  /* ---------- buttons ---------- */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    width: 100%; padding: 10px 12px;
+    font: inherit; font-size: 12.5px; font-weight: 600;
+    border: 0; border-radius: 9px;
+    cursor: pointer;
+    transition: filter .15s ease, transform .08s ease, background .15s ease;
+  }
+  .btn:active { transform: scale(.985); }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+  .btn-primary { background: var(--blue); color: #fff; }
+  .btn-primary:hover:not(:disabled) { filter: brightness(1.08); }
+  .btn-ghost { background: #26262b; color: var(--text); }
+  .btn-ghost:hover { background: #2f2f35; }
+  .btn-danger { background: rgba(255,107,107,.12); color: var(--red); }
+  .btn-danger:hover { background: rgba(255,107,107,.18); }
+  .btn-outline {
+    background: transparent; color: #66b6ff;
+    border: 1px dashed #34343a;
+  }
+  .btn-outline:hover { border-color: #4a4a52; background: rgba(10,132,255,.06); }
+  .btn-sm { padding: 7px 10px; font-size: 11.5px; width: auto; }
+  .btn-row { display: flex; gap: 8px; margin-top: 9px; }
+  .btn + .btn { margin-top: 8px; }
+  .btn-row .btn + .btn { margin-top: 0; }
+
+  .hint { font-size: 10.5px; line-height: 1.5; color: var(--dim); margin-top: 8px; }
+  .hint b { color: var(--muted); font-weight: 600; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10.5px; color: #b9b9c0;
+    background: rgba(255,255,255,.06);
+    padding: 1px 5px; border-radius: 5px;
+  }
+
+  /* ---------- status strip ---------- */
+  .status {
+    display: none;
+    margin: 0 12px 10px;
+    padding: 9px 11px;
+    font-size: 11.5px; line-height: 1.4;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+  }
+  .status.show { display: block; }
+  .status.ok { background: rgba(47,210,122,.09); border-color: rgba(47,210,122,.3); color: #7be0a8; }
+  .status.err { background: rgba(255,107,107,.09); border-color: rgba(255,107,107,.3); color: #ff9a9a; }
+  .status.warn { background: rgba(255,196,83,.09); border-color: rgba(255,196,83,.3); color: #ffd486; }
+  .status.info { background: rgba(10,132,255,.09); border-color: rgba(10,132,255,.3); color: #7cc0ff; }
+
+  /* ---------- mail ---------- */
+  .addr {
+    display: flex; align-items: center; gap: 8px;
+    margin-top: 8px; padding: 9px 10px;
+    background: #0e0e10;
+    border: 1px solid #303036;
+    border-radius: 9px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
+    word-break: break-all;
+  }
+  .addr.empty { color: var(--dim); font-family: inherit; font-style: italic; }
+
+  /* ---------- totp ---------- */
+  .totp {
+    display: flex; align-items: center; justify-content: center;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 22px; letter-spacing: 5px;
+    padding: 10px; border-radius: 10px;
+    color: var(--green);
+    background: rgba(47,210,122,.07);
+    border: 1px solid rgba(47,210,122,.22);
+  }
+  .totp.empty { font-size: 12px; letter-spacing: 1px; color: var(--dim); background: rgba(255,255,255,.03); border-color: var(--line); }
+
+  /* ---------- log ---------- */
+  .log {
+    height: 230px; overflow-y: auto;
+    padding: 9px 10px;
+    font-size: 10.5px; line-height: 1.55;
+    color: var(--muted);
+    background: #0b0b0d;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+  .log div { white-space: pre-wrap; word-break: break-word; margin-bottom: 2px; }
+  .log::-webkit-scrollbar { width: 8px; }
+  .log::-webkit-scrollbar-thumb { background: #2e2e33; border-radius: 8px; }
+
+
+  .checkline {
+    display: flex; align-items: flex-start; gap: 8px;
+    font-size: 11.5px; color: var(--muted);
+    cursor: pointer; margin: 10px 0 2px;
+  }
+  .checkline input { margin-top: 2px; accent-color: var(--blue); }
+
+  /* ---------- run bar ---------- */
+  footer {
+    display: flex; gap: 8px;
+    padding: 10px 12px 12px;
+    border-top: 1px solid var(--line-soft);
+    background: #0e0e10;
+  }
+
+  /* ---------- OTP farm ---------- */
+  .farm-card { padding: 16px; }
+  .farm-head { align-items: flex-start; }
+  .farm-sub { margin-top: 3px; color: var(--dim); font-size: 11px; }
+  .farm-board {
+    margin-top: 12px; padding: 12px;
+    background: #101114; border: 1px solid var(--line-soft); border-radius: 11px;
+  }
+  .farm-batch-line {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    color: var(--muted); font-size: 11px;
+  }
+  .farm-clock {
+    color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px; font-variant-numeric: tabular-nums;
+  }
+  .farm-progress {
+    height: 3px; margin: 10px 0 12px; overflow: hidden;
+    background: #23262c; border-radius: 3px;
+  }
+  .farm-progress i {
+    display: block; width: 0; height: 100%; background: #5b8def;
+    transition: width .4s ease;
+  }
+  .farm-windows { display: grid; gap: 6px; }
+  .farm-window {
+    display: grid; grid-template-columns: 20px minmax(0, 1fr) auto;
+    align-items: center; gap: 9px;
+    padding: 8px 9px; border-radius: 8px; background: #15171b;
+    border: 1px solid #23262c;
+  }
+  .farm-index {
+    color: var(--dim); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10px; font-variant-numeric: tabular-nums;
+  }
+  .farm-main { min-width: 0; }
+  .farm-name { color: var(--text); font-size: 11.5px; line-height: 1.3; }
+  .farm-phone {
+    margin-top: 1px; color: var(--muted); font-size: 10.5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .farm-state {
+    display: inline-flex; align-items: center; gap: 5px;
+    color: var(--muted); font-size: 10px; white-space: nowrap;
+  }
+  .farm-state::before {
+    content: ""; width: 6px; height: 6px; border-radius: 50%;
+    background: #5a5f69;
+  }
+  .farm-state[data-stage="waiting_otp"]::before,
+  .farm-state[data-stage="filling"]::before { background: #d5a84c; }
+  .farm-state[data-stage="verified"]::before { background: var(--green); }
+  .farm-state[data-stage="error"]::before { background: var(--red); }
+  .farm-controls { display: flex; gap: 8px; margin-top: 10px; }
+  .farm-controls .btn { flex: 1; }
+  .farm-controls .btn + .btn { margin-top: 0; }
+  .farm-country { margin-top: 10px; margin-bottom: 0; }
+  .farm-log {
+    display: none; margin-top: 10px; max-height: 130px; overflow: auto;
+    padding: 9px 10px; background: #0d0e11; border: 1px solid var(--line-soft);
+    border-radius: 8px; color: var(--muted);
+    font: 10px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+    white-space: pre-wrap; word-break: break-word;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo" aria-hidden="true">IG</div>
+  <div class="titles">
+    <h1>IG Cookie Creator 2.0 Beta</h1>
+    <div class="sub">mobile signup → fresh cookie → cookie bot</div>
+  </div>
+</header>
+
+<nav class="tabs">
+  <button type="button" data-tab="create" class="active">Create</button>
+  <button type="button" data-tab="mail">Mail</button>
+  <button type="button" data-tab="log">Log</button>
+</nav>
+
+<div id="status" class="status"></div>
+
+<main>
+  <!-- ============ CREATE ============ -->
+  <section data-pane="create" class="active">
+    <div class="card">
+      <div class="card-head"><h2>Create account</h2></div>
+      <div class="field" id="emailField">
+        <label class="lbl" for="suEmail">Email</label>
+        <div class="row tight">
+          <input type="text" id="suEmail" placeholder="you@outlook.com">
+          <button class="btn btn-ghost btn-sm" id="suGenEmail" style="flex:0 0 auto" title="Get a fresh address">New</button>
+        </div>
+      </div>
+      <div class="field">
+        <label class="lbl" for="suMailProvider">Mail service</label>
+        <select id="suMailProvider"></select>
+        <div class="hint">Automatic inbox used for the Instagram signup code.</div>
+      </div>
+      <div class="field" id="mobileField">
+        <label class="lbl" for="suMobile">Mobile number (optional)</label>
+        <input type="text" id="suMobile" inputmode="numeric" placeholder="22898671602" autocomplete="off">
+        <div class="hint">Country code included, without <b>+</b>. Example: <b>22898671602</b>.</div>
+      </div>
+      <label class="checkline">
+        <input type="checkbox" id="suUseMobile">
+        <span>Sign up with the mobile number and ask me for the SMS code</span>
+      </label>
+      <label class="checkline">
+        <input type="checkbox" id="suDesktop" checked>
+        <span>Desktop mode — signup only; returns to mobile after signup</span>
+      </label>
+      <div class="field">
+        <label class="lbl" for="suName">Full name</label>
+        <input type="text" id="suName" placeholder="Alex Morgan" value="Alex Morgan">
+      </div>
+      <div class="row">
+        <div class="field">
+          <label class="lbl" for="suUser">Username (optional)</label>
+          <input type="text" id="suUser" placeholder="auto">
+        </div>
+        <div class="field">
+          <label class="lbl" for="suPass">Password (optional)</label>
+          <input type="text" id="suPass" placeholder="auto">
+        </div>
+      </div>
+      <div class="row">
+        <div class="field">
+          <label class="lbl" for="suRetries">Retries on a verification wall</label>
+          <input type="number" id="suRetries" min="1" max="20" step="1" value="5">
+        </div>
+        <div class="field">
+          <label class="lbl" for="suCooldown">Cooldown between signups (min)</label>
+          <input type="number" id="suCooldown" min="0" max="240" step="1" value="0">
+        </div>
+      </div>
+      <div class="field">
+        <label class="lbl" for="suWallMode">When Instagram asks for verification</label>
+        <select id="suWallMode">
+          <option value="retry">Clear the session, use a new mail and retry</option>
+          <option value="pause">Pause and let me solve it in the page</option>
+        </select>
+      </div>
+      <label class="checkline">
+        <input type="checkbox" id="suAuto">
+        <span>Use the selected mail service and fetch the signup code automatically</span>
+      </label>
+      <button class="btn btn-outline" id="createBtn" style="margin-top:10px">Create account now</button>
+      <div class="hint" id="suHint">Runs the real Instagram signup. With an automatic mail service the email code is fetched and filled for you; with <b>custom</b> the floating menu asks you for it.</div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Render backend preset</h2>
+        <span class="spacer"></span>
+        <span class="badge grey" id="backendBadge">idle</span>
+      </div>
+      <div class="field">
+        <label class="lbl" for="backendUrl">Backend URL</label>
+        <input type="text" id="backendUrl" spellcheck="false" placeholder="https://your-service.onrender.com">
+        <div class="hint">A “Service Suspended” page means the Render service is offline. Restore or redeploy it, or enter its new URL.</div>
+      </div>
+      <div class="field">
+        <label class="lbl" for="backendKey">X-Key (built in — leave blank to use it)</label>
+        <input type="password" id="backendKey" spellcheck="false" placeholder="built-in">
+      </div>
+      <div class="field" style="display:none">
+        <label class="lbl" for="backendTwofa">2FA key sent to <code>/key</code></label>
+        <input type="text" id="backendTwofa" spellcheck="false" placeholder="rnd_…">
+      </div>
+      <div class="field">
+        <label class="lbl" for="backendBot">Instagram task bot</label>
+        <select id="backendBot">
+          <option value="Taskl1_bot" selected>@Taskl1_bot — cookie only, no 2FA</option>
+          <option value="taskazk_bot">@taskazk_bot — cookie only, no 2FA</option>
+        </select>
+        <div class="hint">Cookie-only bots. If Instagram shows a captcha, solve it in the page; the flow waits and resumes.</div>
+      </div>
+      <div class="field">
+        <label class="lbl" for="backendTask">Task mode</label>
+        <select id="backendTask">
+          <option value="cookies" selected>Cookie only — no 2FA</option>
+        </select>
+        <div class="hint">Sends the fresh Instagram cookie to the pinned cookie bot. No 2FA.</div>
+      </div>
+      <button class="btn btn-primary" id="backendRun">Run cookie-only task</button>
+      <div class="btn-row">
+        <button class="btn btn-ghost btn-sm" id="backendTest">Test connection</button>
+        <button class="btn btn-ghost btn-sm" id="backendStop">Stop backend session</button>
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-ghost btn-sm" id="backendBalance">💰 Balance</button>
+        <button class="btn btn-ghost btn-sm" id="backendCancel">❌ Cancel</button>
+        <button class="btn btn-ghost btn-sm" id="backendForce">Force stop all</button>
+      </div>
+      <label class="hint" style="display:flex;gap:7px;align-items:center;cursor:pointer;margin-top:8px">
+        <input type="checkbox" id="backendLoop" checked> Loop: start another account after each one
+      </label>
+      <div class="hint" id="backendProbe">bot: —</div>
+      <div class="hint" id="backendStatus">One click gets the bot account info, starts the Instagram signup, and sends the cookie back.</div>
+      <pre id="backendResult" style="display:none;margin-top:9px;padding:9px;border:1px solid var(--line);border-radius:9px;background:#0e0e10;color:var(--muted);font:10.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto"></pre>
+    </div>
+  </section>
+
+  <!-- ============ Facebook ============ -->
+  <section data-pane="facebook" style="display:none">
+    <div class="card farm-card">
+      <div class="card-head farm-head">
+        <div>
+          <h2>OTP loop</h2>
+          <div class="farm-sub">Three signup windows share one number batch</div>
+        </div>
+        <span class="badge grey" id="fbFarmBadge">idle</span>
+      </div>
+      <div class="farm-board">
+        <div class="farm-batch-line">
+          <span id="fbFarmBatch">No active batch</span>
+          <span class="farm-clock" id="fbFarmClock">--:--</span>
+        </div>
+        <div class="farm-progress" aria-hidden="true"><i id="fbFarmProgress"></i></div>
+        <div class="farm-windows" id="fbFarmWindows"></div>
+      </div>
+      <div class="farm-controls">
+        <button class="btn btn-primary" id="fbFarmStart">Start OTP loop</button>
+        <button class="btn btn-ghost" id="fbFarmStop">Stop</button>
+      </div>
+      <div class="field farm-country">
+        <label class="lbl" for="fbFarmCountry">Country</label>
+        <select id="fbFarmCountry">
+          <option value="random">Random from the bot</option>
+          <option value="United">United Kingdom</option>
+          <option value="Germany">Germany</option>
+          <option value="Italy">Italy</option>
+          <option value="Bangladesh">Bangladesh</option>
+          <option value="Guinea">Guinea</option>
+        </select>
+      </div>
+      <div class="hint" id="fbFarmStatus" role="status" aria-live="polite">Fills three windows, requests one three-number batch, and restarts with fresh numbers after the first OTP or 90 seconds.</div>
+      <pre id="fbFarmLog" class="farm-log" style="display:none"></pre>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <h2>Facebook task</h2>
+        <span class="spacer"></span>
+        <span class="badge grey" id="fbBadge">idle</span>
+      </div>
+      <div class="field">
+        <label class="lbl" for="fbTask">Task type</label>
+        <select id="fbTask">
+          <option value="cookies">Cookies — 4.50 ৳</option>
+          <option value="twofa">2FA and cookies — 5.50 ৳</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="lbl">Details bot</label>
+        <input type="text" value="@EasyIncomeX0Bot" readonly>
+      </div>
+      <div class="field">
+        <label class="lbl" for="fbContactMode">Signup contact</label>
+        <select id="fbContactMode">
+          <option value="number">Mobile number (default)</option>
+          <option value="mail">Email / mail service</option>
+        </select>
+      </div>
+      <div id="fbNumberFields">
+        <div class="field">
+          <label class="lbl" for="fbNumberBot">Number bot</label>
+          <select id="fbNumberBot">
+            <option value="EARNOTPPANELBOT">@EARNOTPPANELBOT</option>
+          </select>
+          <div class="hint">This bot supplies the number and SMS code.</div>
+        </div>
+        <div class="field">
+          <label class="lbl" for="fbNumberCountry">Number country</label>
+          <select id="fbNumberCountry">
+            <option value="United V1">United Kingdom +44</option>
+            <option value="United V3">United Kingdom +44 (V3)</option>
+            <option value="United V4">United Kingdom +44 (V4)</option>
+            <option value="United V6">United Kingdom +44 (V6)</option>
+            <option value="Italy V1">Italy +39</option>
+            <option value="Germany V1">Germany +49</option>
+            <option value="Bangladesh">Bangladesh +880</option>
+            <option value="Guinea">Guinea +224</option>
+          </select>
+        </div>
+      </div>
+      <div id="fbMailFields" style="display:none">
+        <div class="field">
+          <label class="lbl" for="fbMailProvider">Mail service</label>
+          <select id="fbMailProvider"></select>
+          <div class="hint">Used only when Signup contact is Email.</div>
+        </div>
+      </div>
+      <button class="btn btn-primary" id="fbRun">Start Facebook task</button>
+      <div class="btn-row">
+        <button class="btn btn-ghost btn-sm" id="fbTest">Test backend</button>
+        <button class="btn btn-ghost btn-sm" id="fbCancel">❌ Cancel</button>
+        <button class="btn btn-ghost btn-sm" id="fbForce">Force reset</button>
+      </div>
+      <div class="hint" id="fbStatus">Details come from @EasyIncomeX0Bot. The selected contact source supplies the number or email; the extension creates the account, sends the UID and cookie, then presses Ok, done.</div>
+      <pre id="fbResult" style="display:none;margin-top:9px;padding:9px;border:1px solid var(--line);border-radius:9px;background:#0e0e10;color:var(--muted);font:10.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto"></pre>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <h2>Facebook contact source</h2>
+      </div>
+      <div class="hint">Details always come from <b>@EasyIncomeX0Bot</b>. The contact source can be a mobile number from the number bot or an email from the selected mail service. Mobile number is the default.</div>
+    </div>
+  </section>
+
+  <!-- ============ 2FA ============ -->
+  <section data-pane="twofa" style="display:none">
+    <div class="card">
+      <div class="card-head">
+        <h2>Auto 2FA</h2>
+        <span class="spacer"></span>
+        <span class="badge" id="twofaBadge">auto</span>
+      </div>
+      <div class="field">
+        <label class="lbl" for="twofaMode">Code source</label>
+        <select id="twofaMode">
+          <option value="auto">Auto — authenticator, then mail inbox</option>
+          <option value="totp">Authenticator app (TOTP secret)</option>
+          <option value="email">Mail inbox code</option>
+          <option value="manual">Manual — type every code</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="lbl" for="twofaSecret">Authenticator secret (base32 or otpauth://)</label>
+        <input type="text" id="twofaSecret" placeholder="JBSWY3DPEHPK3PXP" spellcheck="false">
+      </div>
+      <div class="field">
+        <label class="lbl" for="twofaDigits">Code digits</label>
+        <select id="twofaDigits">
+          <option value="6">6 digits — standard</option>
+          <option value="8">8 digits</option>
+        </select>
+      </div>
+      <div class="totp empty" id="twofaCode">no secret saved</div>
+      <div class="btn-row">
+        <button class="btn btn-ghost btn-sm" id="twofaTest">Generate now</button>
+        <button class="btn btn-ghost btn-sm" id="twofaCopyKey">Copy key</button>
+        <button class="btn btn-ghost btn-sm" id="twofaSave">Save 2FA</button>
+      </div>
+      <button class="btn btn-ghost" id="twofaOpen">Open Accounts Center 2FA</button>
+      <button class="btn btn-primary" id="twofaSetup">Auto setup 2FA (off → on)</button>
+      <button class="btn btn-outline" id="acctJson">Download {username}.json</button>
+      <div class="hint">The 2FA setup in the floating menu turns 2FA off first (if it is on), then adds a fresh authenticator key and downloads <code>{username}.json</code>.</div>
+    </div>
+  </section>
+
+  <!-- ============ MAIL ============ -->
+  <section data-pane="mail">
+    <div class="card">
+      <div class="card-head">
+        <h2>Mail service</h2>
+        <span class="spacer"></span>
+        <span class="badge green" id="mailBadge">auto code</span>
+      </div>
+      <div class="field">
+        <label class="lbl" for="mailProvider">Verification inbox</label>
+        <select id="mailProvider"></select>
+      </div>
+      <div class="addr empty" id="mailAddr">no address yet</div>
+      <div class="btn-row">
+        <button class="btn btn-ghost btn-sm" id="mailNewBtn">New address</button>
+        <button class="btn btn-ghost btn-sm" id="mailFetchBtn">Fetch code</button>
+        <button class="btn btn-ghost btn-sm" id="mailOpenBtn">Inbox</button>
+      </div>
+      <div class="hint" id="mailStatus">Codes are fetched and filled automatically.</div>
+    </div>
+  </section>
+
+  <!-- ============ LOG ============ -->
+  <section data-pane="log">
+    <div class="card">
+      <div class="card-head">
+        <h2>Live log</h2>
+        <span class="spacer"></span>
+        <span class="badge" id="logCount">0</span>
+      </div>
+      <div class="log" id="log"></div>
+    </div>
+  </section>
+</main>
+
+<script src="popup.js"></script>
+</body>
+</html>

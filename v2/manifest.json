@@ -1,0 +1,61 @@
+{
+  "manifest_version": 3,
+  "name": "IG Cookie Creator 2.0 Beta",
+  "version": "2.0.0.1",
+  "description": "Cookie-only Instagram account creator. Creates an account, captures a fresh session cookie, and sends it to the selected cookie bot.",
+  "permissions": [
+    "storage",
+    "cookies",
+    "downloads",
+    "activeTab",
+    "scripting",
+    "tabs",
+    "browsingData",
+    "declarativeNetRequest",
+    "declarativeNetRequestWithHostAccess"
+  ],
+  "host_permissions": [
+    "https://www.instagram.com/*",
+    "https://instagram.com/*",
+    "https://accountscenter.instagram.com/*",
+    "https://temp.tf/*",
+    "https://api.mail.tm/*",
+    "https://instatempmail.com/*",
+    "https://*.onrender.com/*",
+    "https://mail.cx/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "IG Account Creator"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.instagram.com/*",
+        "https://instagram.com/*",
+        "https://accountscenter.instagram.com/*"
+      ],
+      "js": [
+        "shared.js",
+        "pagemode.js",
+        "content.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://instatempmail.com/*"
+      ],
+      "js": [
+        "mail.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "web_accessible_resources": []
+}
