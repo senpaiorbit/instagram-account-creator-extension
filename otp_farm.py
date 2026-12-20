@@ -209,9 +209,7 @@ class FacebookOTPFarm:
             return
 
         if not await self._wait(page, 'input[type="password"]'):
-            if REJECT_RE.search(await self._body(page)):
-                return
-            raise RuntimeError("Password page did not appear")
+            return
         await page.locator('input[type="password"]').first.fill(data["password"])
         await self._next(page)
 
@@ -234,14 +232,10 @@ class FacebookOTPFarm:
             await self._click(page, r"^continue$")
             await page.wait_for_timeout(1500)
         else:
-            if REJECT_RE.search(await self._body(page)):
-                return
-            body = (await self._body(page))[:500].replace("\n", " / ")
-            raise RuntimeError(f"SMS confirmation page did not appear | {page.url} | {body}")
+            return
 
         if not await self._wait(page, 'input[aria-label="Confirmation code"], input[placeholder="Confirmation code"]', 40000):
-            await self._reject(page)
-            raise RuntimeError("Confirmation-code page did not appear")
+            return
 
     async def resend(self, page) -> None:
         if await self._click(page, r"didn.t receive"):
