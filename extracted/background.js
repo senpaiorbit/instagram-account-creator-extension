@@ -1205,6 +1205,27 @@ const backendClick = async (cfg, sessionId, label, wait, optional = true, opts =
       codes: [],
     }];
   }
+  const step = flow && flow.steps && flow.steps[0];
+  if (step && step.status === "skipped" && !opts.fuzzy) {
+    // Menu labels change (emoji, prices, suffixes). Find the real button by
+    // the stable words in the requested label and retry once.
+    const words = String(label || "").split(/[^a-z0-9]+/i)
+      .filter((word) => word.length >= 3 && !/^\d+$/.test(word)).slice(0, 4);
+    if (words.length) {
+      const re = new RegExp(words.map((word) =>
+        word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      ).join(".*"), "i");
+      const found = await backendScanSession(
+        cfg, sessionId,
+        (messages) => backendFindButton(messages, re),
+        2500
+      );
+      if (found.hit) {
+        pushLog("backend click: menu fallback '" + found.hit.label + "' for '" + label + "'");
+        return await backendClick(cfg, sessionId, found.hit.label, wait, optional, { ...opts, fuzzy: true });
+      }
+    }
+  }
   return flow;
 };
 
@@ -1458,6 +1479,7 @@ const BACKEND_STATE_KEYS = [
   "ig_backend_last", "ig_backend_probe", "ig_backend_restarts",
   "ig_backend_mail", "ig_backend_cookie_only", "ig_backend_task", "ig_backend_send_cookie",
   "ig_backend_twofa_bot", "ig_backend_number", "ig_backend_number_country", "ig_backend_number_bot",
+  "ig_sms_cursor",
   "ig_mail_inbox", "ig_create_state", "ig_signup_email", "ig_signup_mobile", "ig_signup_use_mobile",
   "ig_signup_name", "ig_signup_user", "ig_signup_pass", "ig_signup_auto",
   "ig_username", "ig_password",
@@ -1615,6 +1637,7 @@ const backendForce = async (opts = {}) => {
     error = returned.error;
   }
   await backendStopAllSessions(cfg);
+  await igClearAllMobileUA();
   await backendWipeTabs(opts);
   if (!opts.keepCookies) await backendClearCookies();
   await backendClearSiteData(opts);
@@ -1683,6 +1706,17 @@ const ensureInstagramTab = async (useMobile = false) => {
     }
   }
   if (!tab || !tab.id) throw new Error("Could not open an Instagram tab");
+  if (useMobile) {
+    if (!igUaRules.has(tab.id)) {
+      await igSetMobileUA(tab.id);
+      // The first document was requested before the session rule existed.
+      try { await chrome.tabs.reload(tab.id); } catch (e) {}
+      await sleep(700);
+    }
+    await igInjectMobileUA(tab.id);
+  } else {
+    await igClearMobileUA(tab.id);
+  }
   return tab;
 };
 
@@ -1786,7 +1820,10 @@ const backendPresetOnce = async (restarts = 0) => {
     ig_signup_pass: account.password,
     ig_signup_auto: !!profile.autoMail,
   });
-  await chrome.storage.local.set({ ig_wall_mode: "pause" });
+  await chrome.storage.local.set({
+    ig_wall_mode: "pause",
+    ig_desktop_mode: !account.mobile,
+  });
 
   const tab = await ensureInstagramTab(!!account.mobile);
   try {
@@ -1891,6 +1928,7 @@ const backendNextAccount = async () => {
     await backendCancelBotFlow(cfg, cfg.sessionId, 5000);
   }
   await backendStopAllSessions(cfg);
+  await igClearAllMobileUA();
   await Promise.all([backendWipeTabs(), backendClearCookies(), backendClearSiteData(), backendDetachTabs()]);
   await backendClearState();
   await chrome.storage.local.set({ ig_backend_restarts: 0 });
@@ -1904,6 +1942,7 @@ const backendStop = async () => {
   if (!cfg.key) throw new Error("Set the backend X-Key in the popup first.");
   if (!cfg.sessionId) throw new Error("No backend session to stop.");
   const data = await Bridge.stop(cfg);
+  await igClearAllMobileUA();
   try { await chrome.storage.local.set({ ig_backend_assist: false }); } catch (e) {}
   return { ok: true, sessionId: cfg.sessionId, message: (data && data.message) || "stopped" };
 };
@@ -2098,12 +2137,48 @@ const backendGetInstagramNumber = async (cfg, sessionId) => {
     ig_backend_number_bot: numberBot,
   });
   await Bridge.send(cfg, { msg: "/start", type: "text", wait: 15 }).catch(() => {});
+  // Record where this number's conversation starts. Old OTP messages from a
+  // previous number must never be reused as the current code.
+  const baseline = await backendMessages(cfg, sessionId, 0).catch(() => null);
+  await chrome.storage.local.set({ ig_sms_cursor: (baseline && baseline.next_cursor) || 0 });
   const number = await fbGetNumber(cfg, sessionId);
   await chrome.storage.local.set({
     ig_backend_number: number.phone,
     ig_backend_number_country: number.country,
   });
   return number;
+};
+
+const backendPanelSmsCode = (message, phoneDigits) => {
+  if (!message || message.direction !== "in") return "";
+  const text = String(message.text || "").trim();
+  const buttons = (message.buttons || []).flat().map((button) => backendButtonLabel(button));
+  const haystack = [text].concat(buttons).join(" ");
+  const panelish = /OTP|code|verification|SMS|waiting for OTP|FB OTP PANEL|☎️/i.test(haystack) ||
+    (phoneDigits && haystack.replace(/\D/g, "").includes(phoneDigits));
+  if (!panelish) return "";
+
+  // Strip assigned numbers before reading a code. A panel line looks like
+  // "United V1 +447408967392" followed by "🔑 103870".
+  const strip = (value) => String(value || "")
+    .replace(/\+?\d[\d\s()-]{8,}\d/g, " ")
+    .replace(/\b\d{10,15}\b/g, " ");
+  const usable = (code) => {
+    const digits = String(code || "").replace(/\D/g, "");
+    return digits.length >= 4 && digits.length <= 8 &&
+      !(phoneDigits && phoneDigits.includes(digits));
+  };
+
+  for (const label of buttons) {
+    const hit = strip(label).match(/(?:^|\D)(\d{4,8})(?!\d)/);
+    if (hit && usable(hit[1])) return hit[1];
+  }
+  const cleaned = strip(text);
+  for (const digits of [6, 5, 4]) {
+    const code = backendCode(cleaned, digits);
+    if (code && usable(code)) return code;
+  }
+  return "";
 };
 
 const backendInstagramSmsCode = async (phone, timeout = 45000) => {
@@ -2113,32 +2188,24 @@ const backendInstagramSmsCode = async (phone, timeout = 45000) => {
   await Bridge.setTarget(cfg, numberBot).catch(() => null);
   await backendSendText(cfg, cfg.sessionId, "STATUS", 15000).catch(() => {});
   const phoneDigits = String(phone || "").replace(/\D/g, "");
-  const found = await backendScanSession(
-    cfg,
-    cfg.sessionId,
-    (messages) => {
-      for (const message of messages.slice().reverse()) {
-        if (message.direction !== "in") continue;
-        const text = String(message.text || "").trim();
-        const buttons = (message.buttons || []).flat().map((button) => backendButtonLabel(button));
-        const haystack = [text].concat(buttons).join(" ");
-        const panelish = /OTP|code|verification|SMS|waiting for OTP|FB OTP PANEL|☎️/i.test(haystack) ||
-          (phoneDigits && haystack.replace(/\D/g, "").includes(phoneDigits));
-        if (!panelish) continue;
-        // Remove the assigned number first so its 6-digit run is not read as the OTP.
-        const cleaned = text.replace(/\+\d[\d\s-]{6,}\d/g, " ").replace(/\b\d{10,15}\b/g, " ");
-        const code = backendCode(cleaned, 6) || backendCode(cleaned, 5) || backendCode(cleaned, 4);
-        if (code && !phoneDigits.includes(code)) return code;
-        for (const label of buttons) {
-          const hit = label.match(/(?:^|\D)(\d{4,8})(?!\d)/);
-          if (hit && !phoneDigits.includes(hit[1])) return hit[1];
-        }
+  const stored = await chrome.storage.local.get(["ig_sms_cursor"]).catch(() => ({}));
+  let after = Number(stored.ig_sms_cursor) || 0;
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const data = await backendMessages(cfg, cfg.sessionId, after).catch(() => null);
+    const batch = (data && data.messages) || [];
+    if (data && data.next_cursor != null) after = Number(data.next_cursor) || after;
+    for (const message of batch.slice().reverse()) {
+      const code = backendPanelSmsCode(message, phoneDigits);
+      if (code) {
+        await chrome.storage.local.set({ ig_sms_cursor: after });
+        return code;
       }
-      return null;
-    },
-    timeout
-  );
-  return found.hit || "";
+    }
+    await sleep(1000);
+  }
+  await chrome.storage.local.set({ ig_sms_cursor: after });
+  return "";
 };
 
 const FB_MAIL_KEY = "fb_mail_provider";
@@ -2561,6 +2628,74 @@ const facebookCookies = async () => {
 
 const FB_FARM_SIGNUP_URL = "https://www.facebook.com/reg/";
 const FB_FARM_MOBILE_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+const IG_IPHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+const IG_DESKTOP_UA = (typeof navigator !== "undefined" && navigator.userAgent) || "";
+const igUaRules = new Map();
+let igUaRuleId = 9200;
+
+const igInjectMobileUA = async (tabId) => {
+  if (!tabId || !chrome.scripting) return;
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      func: (ua) => {
+        try { Object.defineProperty(Navigator.prototype, "userAgent", { get: () => ua, configurable: true }); } catch (e) {}
+        try { Object.defineProperty(Navigator.prototype, "platform", { get: () => "iPhone", configurable: true }); } catch (e) {}
+      },
+      args: [IG_IPHONE_UA],
+    });
+  } catch (e) {}
+};
+
+const igSetMobileUA = async (tabId) => {
+  if (!chrome.declarativeNetRequest || !tabId || igUaRules.has(tabId)) return;
+  const ruleId = igUaRuleId++;
+  igUaRules.set(tabId, ruleId);
+  await igInjectMobileUA(tabId);
+  try {
+    await chrome.declarativeNetRequest.updateSessionRules({
+      removeRuleIds: [ruleId],
+      addRules: [{
+        id: ruleId,
+        priority: 1,
+        action: {
+          type: "modifyHeaders",
+          requestHeaders: [{ header: "user-agent", operation: "set", value: IG_IPHONE_UA }],
+        },
+        condition: {
+          tabIds: [tabId],
+          resourceTypes: ["main_frame", "sub_frame", "xmlhttprequest"],
+        },
+      }],
+    });
+  } catch (e) {
+    igUaRules.delete(tabId);
+  }
+};
+
+const igClearMobileUA = async (tabId) => {
+  const ruleId = igUaRules.get(tabId);
+  if (!ruleId || !chrome.declarativeNetRequest) return;
+  igUaRules.delete(tabId);
+  try { await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ruleId] }); } catch (e) {}
+  if (tabId && IG_DESKTOP_UA && chrome.scripting) {
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId }, world: "MAIN",
+        func: (ua) => {
+          try { Object.defineProperty(Navigator.prototype, "userAgent", { get: () => ua, configurable: true }); } catch (e) {}
+          try { Object.defineProperty(Navigator.prototype, "platform", { get: () => "", configurable: true }); } catch (e) {}
+        },
+        args: [IG_DESKTOP_UA],
+      });
+    } catch (e) {}
+  }
+};
+
+const igClearAllMobileUA = async () => {
+  for (const tabId of [...igUaRules.keys()]) await igClearMobileUA(tabId);
+};
 let fbFarmRuleId = 9100;
 const fbFarmRules = new Map();
 const FB_FARM_WINDOWS = 3;

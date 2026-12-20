@@ -1370,7 +1370,17 @@
       try { t = el.textContent || ""; } catch (e) { t = ""; }
     }
     if (!t.trim() && typeof el.value === "string") t = el.value;
+    if (!t.trim() && el.getAttribute) {
+      t = el.getAttribute("aria-label") || el.getAttribute("title") ||
+        el.getAttribute("data-testid") || el.getAttribute("name") || "";
+    }
     return norm(t);
+  };
+
+  const ariaLabelOf = (el) => {
+    if (!el || !el.getAttribute) return "";
+    return norm(el.getAttribute("aria-label") || el.getAttribute("title") ||
+      el.getAttribute("data-testid") || el.getAttribute("name") || "");
   };
 
   const CLICK_POOL =
@@ -1389,8 +1399,11 @@
         if (!isVisible(el)) continue;
         if (el.disabled || el.getAttribute("aria-disabled") === "true") continue;
         const t = labelOf(el);
-        if (!t || t.length > 90) continue;
-        const hit = useExact ? t === want : t.includes(want);
+        const aria = ariaLabelOf(el);
+        if ((!t && !aria) || (t.length > 90 && aria.length > 90)) continue;
+        const hit = useExact
+          ? t === want || aria === want
+          : t.includes(want) || aria.includes(want);
         if (hit) out.push(el);
       }
       return out;
@@ -1428,7 +1441,32 @@
     return true;
   };
 
+  const acceptCookies = async () => {
+    const text = pageText();
+    if (!/allow the use of cookies|cookies from instagram|cookies on this browser/i.test(text)) {
+      return false;
+    }
+    const labels = [
+      "Allow all cookies",
+      "Allow essential and optional cookies",
+      "Accept all cookies",
+      "Accept all",
+      "Allow all",
+      "Only allow essential cookies",
+      "Decline optional cookies",
+    ];
+    for (const label of labels) {
+      if (await clickText(label, 700, { exact: true })) {
+        log("cookie consent: clicked '" + label + "'");
+        await sleep(500);
+        return true;
+      }
+    }
+    return false;
+  };
+
   const dismissDialogs = async () => {
+    await acceptCookies();
     const labels = ["Not Now", "Not now", "Skip", "Later", "Cancel", "Dismiss", "Okay", "OK", "Got it"];
     for (const label of labels) {
       if (await clickText(label, 700, { exact: true })) {
@@ -1559,6 +1597,15 @@
     return true;
   };
 
+  const isCodeField = (el) => {
+    if (!el) return false;
+    return /code|otp|confirmation|verification/i.test([
+      el.name, el.id, el.autocomplete,
+      el.getAttribute && el.getAttribute("aria-label"),
+      el.getAttribute && el.getAttribute("placeholder"),
+    ].filter(Boolean).join(" "));
+  };
+
   const findEmailInput = () => {
     const sels = [
       'input[type="email"]',
@@ -1578,11 +1625,12 @@
       'input[aria-label*="Mobile number or email" i]',
     ];
     for (const sel of sels) {
-      const el = $$(sel).find(isVisible);
+      const el = $$(sel).find((input) => isVisible(input) && !isCodeField(input));
       if (el) return el;
     }
-    if (/what.s your email|email address|mobile number or email|enter your email/i.test(pageText())) {
-      return $$('input:not([type="hidden"]):not([type="password"]):not([type="date"])').find(isVisible) || null;
+    if (/what.s your email|email address|mobile number or email|enter your email|enter your mobile/i.test(pageText())) {
+      return $$('input:not([type="hidden"]):not([type="password"]):not([type="date"])')
+        .find((input) => isVisible(input) && !isCodeField(input)) || null;
     }
     return null;
   };
@@ -1599,30 +1647,50 @@
     } catch (e) {}
   };
 
+  const isContactInput = (el) => {
+    if (!el) return false;
+    const type = String(el.type || "").toLowerCase();
+    const meta = [
+      type, el.name, el.id, el.autocomplete,
+      el.getAttribute("aria-label"), el.getAttribute("placeholder"),
+    ].join(" ");
+    if (/code|otp|confirmation|verification/i.test(meta)) return false;
+    return type === "email" || type === "tel" ||
+      /(?:^|\b)(?:email|e-mail|phone|mobile|tel|username|user|name|password|search)(?:\b|$)/i.test(meta);
+  };
+
   const findCodeInput = () => {
     const sels = [
       'input[name="email_confirmation_code"]',
       'input[name="confirmation_code"]',
-      'input[name*="sms"]',
-      'input[name*="code"]',
+      'input[name="verificationCode"]',
+      'input[name="verification_code"]',
+      'input[name="otp"]',
+      'input[name*="sms" i]',
+      'input[name*="code" i]',
+      'input[id*="code" i]',
+      'input[id*="otp" i]',
       'input[autocomplete="one-time-code"]',
       'input[aria-label*="confirmation" i]',
       'input[placeholder*="confirmation" i]',
       'input[aria-label*="code" i]',
       'input[placeholder*="code" i]',
+      'input[aria-label*="otp" i]',
+      'input[placeholder*="otp" i]',
     ];
     for (const s of sels) {
-      const el = $(s);
-      if (el && isVisible(el)) return el;
+      const el = $$(s).find((input) => isVisible(input) && !isContactInput(input));
+      if (el) return el;
     }
-    const inputs = $$("input").filter(isVisible);
-    return inputs.find((i) =>
-      i.maxLength === 6 || i.maxLength === 8 ||
-      String(i.inputMode || "").toLowerCase() === "numeric" ||
-      /one-time|code|confirmation/i.test(
-        [i.autocomplete, i.name, i.getAttribute("aria-label"), i.placeholder].join(" ")
-      )
-    ) || null;
+    const inputs = $$("input").filter((input) => isVisible(input) && !isContactInput(input));
+    return inputs.find((i) => {
+      const max = Number(i.maxLength) || 0;
+      const mode = String(i.inputMode || "").toLowerCase();
+      const meta = [i.autocomplete, i.name, i.id, i.getAttribute("aria-label"), i.placeholder].join(" ");
+      return (max >= 4 && max <= 8) ||
+        (mode === "numeric" && max > 0 && max <= 8) ||
+        /one-time|\botp\b|code|confirmation/i.test(meta);
+    }) || null;
   };
 
   /**
@@ -1648,7 +1716,11 @@
   const fillCode = async (el, code) => {
     if (!el) return false;
     const value = String(code || "").replace(/\D/g, "");
-    if (!value) return false;
+    if (!value || value.length < 4 || value.length > 8) return false;
+    if (CREATE.mobile && CREATE.mobile.endsWith(value)) {
+      log("refusing a phone suffix as the confirmation code: " + value);
+      return false;
+    }
     const boxes = codeBoxesFor(el);
     if (boxes.length < 2) return await typeIntoEl(el, value);
 
@@ -1881,6 +1953,23 @@
     return false;
   };
 
+  const isPhoneSuffix = (code) => {
+    const digits = String(code || "").replace(/\D/g, "");
+    const mobile = String(CREATE.mobile || "").replace(/\D/g, "");
+    return !!digits && !!mobile && mobile.includes(digits);
+  };
+
+  const restartAfterOtp = async (reason) => {
+    UI && UI.status("No usable OTP — clearing cookies and restarting…", "warn");
+    if (await backendLoopOn()) {
+      if (await backendLoopNext()) throw new Error("OTP timeout restart in progress");
+    }
+    const restarted = await retryCreateWithNewMail(reason, { force: true });
+    if (restarted === "navigating") throw new Error("OTP timeout restart in progress");
+    if (restarted === "paused") return "";
+    throw new Error("OTP timeout restart failed: " + restarted);
+  };
+
   /**
    * Signup email code: fetched from the selected mail service, or typed by the
    * user when the service is "custom" (auto-fill is off there on purpose).
@@ -1902,13 +1991,15 @@
           } catch (e) {
             log("SMS code request failed: " + ((e && e.message) || e));
           }
-          if (r && r.ok && r.code) {
+          if (r && r.ok && r.code && !isPhoneSuffix(r.code)) {
             UI && UI.codeStatus && UI.codeStatus("SMS code received: " + r.code);
             return r.code;
           }
+          if (r && r.code) log("panel returned a phone suffix, not an OTP: " + r.code);
           log("panel did not return an SMS code in round " + (round + 1) + "/3");
           await sleep(2500);
         }
+        if (BACKEND.active) return await restartAfterOtp("SMS code not received");
         UI && UI.codeStatus && UI.codeStatus("No SMS code from the panel — enter it manually if it arrives.");
       }
       return await waitForManualCode(CREATE.mobile, "mobile");
@@ -1965,10 +2056,7 @@
           await sleep(3000);
         }
       }
-      if (await backendLoopOn()) {
-        UI && UI.status("Bot did not send the code — starting a new account automatically…", "warn");
-        if (await backendLoopNext()) throw new Error("OTP timeout restart in progress");
-      }
+      if (BACKEND.active) return await restartAfterOtp("email code not received");
       UI && UI.toast("Bot did not send the code — enter it manually.", "warn");
       return await waitForManualCode(signupValue(), "email");
     }
@@ -2010,7 +2098,7 @@
         UI && UI.status("No email code — starting a new account automatically…", "warn");
         if (await backendLoopNext()) throw new Error("OTP timeout restart in progress");
       }
-      const restarted = await retryCreateWithNewMail("email code not received");
+      const restarted = await retryCreateWithNewMail("email code not received", { force: true });
       if (restarted === "navigating") throw new Error("OTP timeout restart in progress");
       throw new Error("OTP timeout restart failed: " + restarted);
     } else {
@@ -2111,11 +2199,11 @@
    * Bot wall during signup: wipe the browser state, keep the current mailbox and
    * start the wizard again. Gives up after `maxAttempts` (5 by default).
    */
-  const retryCreateWithNewMail = async (reason) => {
+  const retryCreateWithNewMail = async (reason, opts = {}) => {
     CREATE.walls = (CREATE.walls || 0) + 1;
     await persistCreate({ walls: CREATE.walls });
 
-    if ((await wallMode()) === "pause") {
+    if (!opts.force && (await wallMode()) === "pause") {
       log("verification wall #" + CREATE.walls + " (" + reason + ") — pausing for you to solve it");
       await persistCreate({ active: true, running: false, paused: true, walls: CREATE.walls });
       UI && UI.status("⏸ Verification required. Solve it in the browser — the wizard resumes by itself afterwards.", "warn");
@@ -2373,6 +2461,7 @@
       }
 
       await sleep(1200);
+      await acceptCookies();
       const mode = window.IGPageMode ? window.IGPageMode.detect() : null;
       log("page mode: " + (mode ? mode.mode + " (" + mode.reason + ", " + mode.width + "px)" : "unknown"));
       log("create account: " + signupValue() + (CREATE.useMobile ? " (mobile)" : CREATE.autoEmail ? " (auto email)" : ""));
@@ -2407,6 +2496,7 @@
           return "stopped";
         }
         const low = pageText();
+        await acceptCookies();
         if (isMetaSignupPage()) {
           if (!CREATE.metaSubmitted || Date.now() - CREATE.metaSubmittedAt > 10000) {
             if (/username.*(?:not available|taken|isn.t available)|user name.*(?:taken|not available)/i.test(low)) {
@@ -2430,7 +2520,7 @@
           CREATE.codeRejectSince = 0;
           log("confirmation code rejected — restarting from the start");
           UI && UI.status("❌ Confirmation code rejected — restarting from the start…", "err");
-          const res = await retryCreateWithNewMail("confirmation code rejected");
+          const res = await retryCreateWithNewMail("confirmation code rejected", { force: true });
           CREATE.codeRestarting = false;
           return res;
         }
@@ -2487,8 +2577,11 @@
           return await retryCreateWithNewMail("challenge page");
         }
 
-        // The signup email page can render after the initial 1.2s check.
-        const emailInput = findEmailInput();
+        // Never treat a visible phone field on the code screen as the signup
+        // contact field. Doing that replaces the number with the OTP (or the
+        // number's last digits) and leaves the code input empty.
+        const onCodeScreen = /confirmation code|enter (?:the |your )?(?:\d+-digit )?code|we sent (?:a |an )?(?:\d+-digit )?code|check your (?:email|phone)|code sent to/i.test(low);
+        const emailInput = onCodeScreen ? null : findEmailInput();
         if (emailInput && isVisible(emailInput)) {
           if ((emailInput.value || "").trim() !== signupValue()) {
             log("filling signup " + signupKind());
@@ -2507,7 +2600,7 @@
             if (await waitForPage(codeRejected, 8000, 250)) {
               log("confirmation code was rejected — restarting from the start");
               UI && UI.status("❌ Confirmation code rejected — restarting from the start…", "err");
-              return await retryCreateWithNewMail("confirmation code rejected");
+              return await retryCreateWithNewMail("confirmation code rejected", { force: true });
             }
             if (pageUnknownError()) {
               if (!CREATE.errorSince) CREATE.errorSince = Date.now();
@@ -2522,7 +2615,7 @@
             }
             log("email code was already requested once — restarting");
             UI && UI.status("❌ Email code was not accepted — restarting from the start…", "err");
-            return await retryCreateWithNewMail("email code was not accepted");
+            return await retryCreateWithNewMail("email code was not accepted", { force: true });
           }
           const code = CREATE.code && CREATE.code.length >= 4
             ? CREATE.code
@@ -2543,7 +2636,7 @@
           if (await waitForPage(codeRejected, 8000, 250)) {
             log("confirmation code was rejected after Next — restarting from the start");
             UI && UI.status("❌ Confirmation code rejected — restarting from the start…", "err");
-            return await retryCreateWithNewMail("confirmation code rejected");
+            return await retryCreateWithNewMail("confirmation code rejected", { force: true });
           }
           continue;
         }
@@ -2958,7 +3051,7 @@
           CREATE.codeRestarting = true;
           log("page check: confirmation code rejected >5s — restarting");
           UI && UI.status("❌ Confirmation code rejected — restarting from the start…", "err");
-          await retryCreateWithNewMail("confirmation code rejected");
+          await retryCreateWithNewMail("confirmation code rejected", { force: true });
           CREATE.codeRestarting = false;
           return;
         }
@@ -3401,9 +3494,16 @@
           <button class="minibtn danger" id="backend-force" type="button">Force stop</button>
         </div>
         <select class="sel" id="backend-bot" aria-label="Instagram task bot">
-          <option value="PayGoeasy_bot">@PayGoeasy_bot — provides email</option>
-          <option value="Taskl1_bot">@Taskl1_bot — cookies only</option>
-          <option value="taskazk_bot">@taskazk_bot — cookies only</option>
+          <option value="EasyIncomeX0Bot">@EasyIncomeX0Bot — 2FA only</option>
+          <option value="Taskl1_bot">@Taskl1_bot — cookie only</option>
+          <option value="taskazk_bot">@taskazk_bot — cookie only</option>
+          <option value="PayGoeasy_bot">@PayGoeasy_bot — email + 2FA</option>
+        </select>
+        <select class="sel" id="backend-task" aria-label="Task mode">
+          <option value="auto">Task mode: auto</option>
+          <option value="twofa">Task mode: 2FA only</option>
+          <option value="cookies">Task mode: cookie only</option>
+          <option value="twofa+cookies">Task mode: 2FA + cookie</option>
         </select>
         <div class="mailhint" id="backend-probe">bot: —</div>
         <label class="mailhint" style="display:flex;gap:7px;align-items:center;cursor:pointer">
@@ -3599,10 +3699,13 @@
       try {
         r = await chrome.storage.local.get([
           "ig_backend_key", "ig_backend_last", "ig_backend_probe", "ig_backend_loop", "ig_bot",
+          "ig_task_mode",
         ]);
       } catch (e) {}
       const botSelect = byId("backend-bot");
       if (botSelect) botSelect.value = r.ig_bot || "PayGoeasy_bot";
+      const taskSelect = byId("backend-task");
+      if (taskSelect) taskSelect.value = r.ig_task_mode || "auto";
       const loop = byId("backend-loop");
       if (loop) loop.checked = r.ig_backend_loop !== false;
       const probe = r.ig_backend_probe || null;
@@ -3707,14 +3810,22 @@
       fab.style.bottom = "auto";
     });
 
+    let lastPointerAt = 0;
     const endPointer = (e) => {
       if (!drag || e.pointerId !== drag.id) return;
       drag = null;
       fab.classList.remove("pressed");
+      lastPointerAt = Date.now();
       if (!moved) toggle();
     };
     fab.addEventListener("pointerup", endPointer);
     fab.addEventListener("pointercancel", () => { drag = null; fab.classList.remove("pressed"); });
+    fab.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (Date.now() - lastPointerAt < 450) return;
+      toggle();
+    });
 
     // Keyboard access
     fab.addEventListener("keydown", (e) => {
@@ -3839,11 +3950,15 @@
       botBox.addEventListener("change", async () => {
         try {
           await chrome.storage.local.set({ ig_bot: botBox.value });
-          if (["Taskl1_bot", "taskazk_bot"].includes(botBox.value)) {
-            await chrome.storage.local.set({ ig_mail_provider: "instatempmail" });
-          }
         } catch (e) {}
         toast("Instagram bot: @" + botBox.value, "warn");
+      });
+    }
+    const taskBox = byId("backend-task");
+    if (taskBox) {
+      taskBox.addEventListener("change", async () => {
+        try { await chrome.storage.local.set({ ig_task_mode: taskBox.value }); } catch (e) {}
+        toast("Task mode: " + taskBox.value, "warn");
       });
     }
 
@@ -3859,7 +3974,7 @@
 
     try {
       chrome.storage.onChanged.addListener((changes, area) => {
-        if (area === "local" && (changes.ig_backend_last || changes.ig_backend_probe || changes.ig_backend_loop || changes.ig_bot)) {
+        if (area === "local" && (changes.ig_backend_last || changes.ig_backend_probe || changes.ig_backend_loop || changes.ig_bot || changes.ig_task_mode)) {
           renderBackend();
         }
         if (area === "local" && changes.ig_desktop_mode) renderDesktopMode();
