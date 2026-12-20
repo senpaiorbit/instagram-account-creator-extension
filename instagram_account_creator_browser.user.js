@@ -1,4 +1,4 @@
-/* ==UserScript==
+// ==UserScript==
 // @name         Instagram Account Creator (Browser Script)
 // @namespace    https://github.com/senpaiorbit/instagram-account-creator-extension
 // @version      1.53.1
