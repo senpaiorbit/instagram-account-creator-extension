@@ -8,6 +8,7 @@ first OTP. It never submits the OTP or creates an account.
 from __future__ import annotations
 
 import asyncio
+import calendar
 import random
 import re
 import time
@@ -143,34 +144,56 @@ class FacebookOTPFarm:
     async def _next(self, page) -> bool:
         return await self._click(page, r"^(next|continue)$")
 
+    async def _fill(self, page, selector: str, value: str) -> None:
+        await page.locator(selector).first.fill(value)
+
+    async def _birthday(self, page, value: str) -> None:
+        date = page.locator('input[type="date"]')
+        if await date.count():
+            await date.first.fill(value)
+            return
+        year, month, day = (int(part) for part in value.split("-"))
+        month_box = page.locator('select[aria-label="Month"], [role="combobox"][aria-label="Month"]')
+        if await month_box.count():
+            await month_box.first.select_option(label=calendar.month_name[month])
+        else:
+            await self._fill(page, 'input[aria-label="Month"]', str(month))
+        for label, number in (("Day", day), ("Year", year)):
+            box = page.locator(f'select[aria-label="{label}"], [role="combobox"][aria-label="{label}"]')
+            if await box.count():
+                await box.first.select_option(label=str(number))
+            else:
+                await self._fill(page, f'input[aria-label="{label}"]', str(number))
+
     async def prepare(self, page, data: dict) -> None:
         await self._click(page, r"^get started$")
-        if not await self._wait(page, 'input[placeholder="First name"]'):
+        name_selector = 'input[aria-label="First name"], input[placeholder="First name"], input[name="first_name"]'
+        if not await self._wait(page, name_selector):
             await self._reject(page)
             raise RuntimeError("Name page did not appear")
-        await page.locator('input[placeholder="First name"]').fill(data["first"])
-        await page.locator('input[placeholder="Last name"]').fill(data["last"])
+        await self._fill(page, name_selector, data["first"])
+        await self._fill(page, 'input[aria-label="Last name"], input[placeholder="Last name"], input[name="last_name"]', data["last"])
         await self._next(page)
 
-        if not await self._wait(page, 'input[type="date"]'):
+        if not await self._wait(page, 'input[type="date"], input[aria-label="Month"], select[aria-label="Month"]'):
             await self._reject(page)
             raise RuntimeError("Birthday page did not appear")
-        await page.locator('input[type="date"]').first.fill(data["birthday"])
+        await self._birthday(page, data["birthday"])
         await self._next(page)
 
-        radio = page.locator('[role="radio"][aria-label="' + data["gender"] + '"]')
-        if not await self._wait(page, '[role="radio"][aria-label="' + data["gender"] + '"]'):
+        gender_selector = '[role="radio"][aria-label="' + data["gender"] + '"]'
+        if not await self._wait(page, gender_selector):
             await self._reject(page)
             raise RuntimeError("Gender page did not appear")
-        await radio.first.click(timeout=8000)
+        await page.locator(gender_selector).first.click(timeout=8000)
         await self._next(page)
 
-        if not await self._wait(page, 'input[placeholder="Mobile number"]'):
+        if not await self._wait(page, 'input[aria-label="Mobile number"], input[placeholder="Mobile number"], input[name="phone"]'):
             await self._reject(page)
             raise RuntimeError("Mobile number page did not appear")
 
     async def submit(self, page, phone: str, data: dict) -> None:
-        await page.locator('input[placeholder="Mobile number"]').fill(phone)
+        await self._fill(page, 'input[aria-label="Mobile number"], input[placeholder="Mobile number"], input[name="phone"]', phone)
         await self._next(page)
 
         if not await self._wait(page, 'input[type="password"]'):
@@ -197,7 +220,7 @@ class FacebookOTPFarm:
             await self._reject(page)
             raise RuntimeError("SMS confirmation page did not appear")
 
-        if not await self._wait(page, 'input[placeholder="Confirmation code"]', 18000):
+        if not await self._wait(page, 'input[aria-label="Confirmation code"], input[placeholder="Confirmation code"]', 18000):
             await self._reject(page)
             raise RuntimeError("Confirmation-code page did not appear")
 
