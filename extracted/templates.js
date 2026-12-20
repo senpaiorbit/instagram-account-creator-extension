@@ -16,26 +16,27 @@
 
   globalThis.BRIDGE_TEMPLATES = {
     "ig.nav": steps(
-      send("/start", 15),
       click("Tasks", 10, true),
       click("Create Inst", 10, true),
       click("Start", 30, true),
     ),
+    "ig.nav.EasyIncomeX0Bot": steps(
+      click("Tasks ▸", 10, true),
+      click("Instagram Tasks >", 10, true),
+      click("Instagram 2fa (0.027 USDT)", 25, true),
+    ),
     "ig.nav.PayGoeasy_bot": steps(
-      send("/start", 15),
       click("Tasks", 10, true),
       click("Create Inst", 10, true),
       click("Start", 30, true),
     ),
     "ig.nav.Taskl1_bot": steps(
-      send("/start", 15),
       click("📋 Tasks", 10, true),
       click("🍪 ($0.0350)", 12, true),
       click("🍪 Create Inst ($0.0200)", 12, true),
       click("▶️ Start", 30, true),
     ),
     "ig.nav.taskazk_bot": steps(
-      send("/start", 15),
       click("📜 Terms of Use", 10, true),
       click("🎯 Tasks", 10, true),
       click("Create Inst (No 2FA) ($0.025)", 12, true),

@@ -38,6 +38,9 @@
     confirmed: false,
     mail: false,
     cookieOnly: false,
+    task: "twofa",
+    sendCookie: false,
+    twofaBot: false,
   };
 
   const K = {
@@ -1074,12 +1077,20 @@
   const confirmBackendTask = async (cookie = "") => {
     if (!BACKEND.active) return false;
     UI && UI.status(
-      BACKEND.mail
+      BACKEND.sendCookie
         ? "Sending the full Instagram cookie to the bot…"
-        : "Waiting for the bot to confirm Account registered…",
+        : BACKEND.task === "twofa"
+          ? "Confirming the 2FA task with the bot…"
+          : "Waiting for the bot to confirm Account registered…",
       "warn"
     );
-    const confirmed = await bg("ig.backend.confirm", { cookie, cookieOnly: BACKEND.cookieOnly });
+    const confirmed = await bg("ig.backend.confirm", {
+      cookie,
+      cookieOnly: BACKEND.cookieOnly,
+      task: BACKEND.task,
+      sendCookie: BACKEND.sendCookie,
+      twofaSecret: TWOFA_SETUP.secret || "",
+    });
     BACKEND.confirmed = !!(confirmed && confirmed.ok && confirmed.confirmed !== false);
     if (BACKEND.confirmed) {
       log("backend task confirmed" + (confirmed.button ? " with " + confirmed.button : ""));
@@ -1128,11 +1139,20 @@
     BACKEND.confirmed = false;
     UI && UI.status("Setting up 2FA…", "warn");
     await setTwoFaSetupState(true);
+    if (BACKEND.active && BACKEND.twofaBot) {
+      try {
+        const started = await bg("ig.backend.twofaStart");
+        if (started && started.clicked) log("bot 2FA Set clicked");
+      } catch (e) {
+        log("bot 2FA Set click failed: " + ((e && e.message) || e));
+      }
+    }
     const ok = await doTwoFaSetup();
     if (ok === "navigating") return "navigating";
     TWOFA_SETUP.finishing = true;
     try {
-      if (ok) await confirmBackendTask();
+      const cookie = ok ? await copyAccountCookies() : "";
+      if (ok) await confirmBackendTask(BACKEND.sendCookie ? cookie : "");
       if (!ok) {
         // The wizard survives the page load; only report when we are on its page.
         if (/\/two_factor/.test(location.href)) {
@@ -1145,7 +1165,6 @@
       }
       await setTwoFaSetupState(false);
       await persistCreate({ active: false, running: false, done: true, postSignup: false });
-      const cookie = await copyAccountCookies();
       UI && UI.status(
         "✅ 2FA on" + (cookie ? " · Instagram cookie copied" : " · cookie copy failed"),
         cookie ? "ok" : "warn"
@@ -1453,6 +1472,10 @@
       : /\/accounts\/(signup|emailsignup)(\/|$|\?)/.test(location.pathname);
 
   const signupUrl = () => {
+    if (CREATE.useMobile) {
+      return (window.IGPageMode && window.IGPageMode.URLS && window.IGPageMode.URLS.mobilePhone)
+        || "https://www.instagram.com/accounts/signup/phone/";
+    }
     if (window.IGPageMode) return window.IGPageMode.signupUrl();
     return "https://www.instagram.com/accounts/signup/email/";
   };
@@ -1866,6 +1889,28 @@
     if (CREATE.useMobile) {
       log("requesting a mobile code");
       await resendCode();
+      if (BACKEND.active) {
+        for (let round = 0; round < 3 && !STATE.stop; round++) {
+          UI && UI.codeStatus && UI.codeStatus(
+            round === 0
+              ? "Waiting for the SMS code from the number panel…"
+              : "Still waiting for the SMS code — checking the panel again…"
+          );
+          let r = null;
+          try {
+            r = await bg("ig.backend.smsCode", { phone: CREATE.mobile });
+          } catch (e) {
+            log("SMS code request failed: " + ((e && e.message) || e));
+          }
+          if (r && r.ok && r.code) {
+            UI && UI.codeStatus && UI.codeStatus("SMS code received: " + r.code);
+            return r.code;
+          }
+          log("panel did not return an SMS code in round " + (round + 1) + "/3");
+          await sleep(2500);
+        }
+        UI && UI.codeStatus && UI.codeStatus("No SMS code from the panel — enter it manually if it arrives.");
+      }
       return await waitForManualCode(CREATE.mobile, "mobile");
     }
 
@@ -2981,6 +3026,14 @@
         return;
       }
 
+      if (st && st.paused && !isBotWall() && !CREATE.working && !resumeBusy) {
+        log("page check: verification cleared — resuming");
+        UI && UI.status("Verification cleared — resuming the signup…", "warn");
+        await persistCreate({ paused: false, running: true });
+        await maybeResumeCreate();
+        return;
+      }
+
       if (st && (st.active || st.postSignup)) {
         if (isBotWall()) {
           if (CREATE.agreed) {
@@ -4068,7 +4121,8 @@
     if (msg.action === "backendCreate") {
       (async () => {
         const account = msg.account || {};
-        if (!account.email || !account.username) {
+        const mobile = String(msg.mobile || account.mobile || account.phone || "").replace(/\D/g, "");
+        if ((!account.email && !mobile) || !account.username) {
           sendResponse({ ok: false, error: "backend account details missing" });
           return;
         }
@@ -4077,10 +4131,13 @@
         BACKEND.confirmed = false;
         BACKEND.mail = !!msg.mail;
         BACKEND.cookieOnly = !!msg.cookieOnly;
+        BACKEND.task = String(msg.task || (BACKEND.cookieOnly ? "cookies" : "twofa"));
+        BACKEND.sendCookie = !!msg.sendCookie || BACKEND.task === "cookies" || BACKEND.task === "twofa+cookies";
+        BACKEND.twofaBot = !!msg.twofaBot;
         STATE.stop = false;
         CREATE.email = String(account.email || "").trim();
-        CREATE.mobile = "";
-        CREATE.useMobile = false;
+        CREATE.mobile = mobile;
+        CREATE.useMobile = !!msg.useMobile && !!mobile;
         const dm = await chrome.storage.local.get(["ig_desktop_mode"]);
         CREATE.desktopMode = dm.ig_desktop_mode !== false;
         CREATE.fullName = String(account.fullName || "Alex Morgan").trim();
@@ -4106,6 +4163,8 @@
         await TwoFA.init();
         await chrome.storage.local.set({
           ig_signup_email: CREATE.email,
+          ig_signup_mobile: CREATE.mobile,
+          ig_signup_use_mobile: CREATE.useMobile,
           ig_signup_name: CREATE.fullName,
           ig_signup_user: CREATE.username,
           ig_signup_pass: CREATE.password,
@@ -4113,12 +4172,16 @@
           ig_backend_assist: true,
           ig_backend_account: account,
           ig_backend_mail: !!msg.mail,
-          ig_backend_cookie_only: !!msg.cookieOnly,
+          ig_backend_cookie_only: BACKEND.task === "cookies",
+          ig_backend_task: BACKEND.task,
+          ig_backend_send_cookie: BACKEND.sendCookie,
         });
         await persistCreate({
           active: true,
           running: true,
           email: CREATE.email,
+          mobile: CREATE.mobile,
+          useMobile: CREATE.useMobile,
           fullName: CREATE.fullName,
           username: CREATE.username,
           password: CREATE.password,
@@ -4246,11 +4309,15 @@
     try {
       const b = await chrome.storage.local.get([
         "ig_backend_assist", "ig_backend_account", "ig_backend_mail", "ig_backend_cookie_only",
+        "ig_backend_task", "ig_backend_send_cookie", "ig_backend_twofa_bot",
       ]);
       BACKEND.active = !!b.ig_backend_assist;
       BACKEND.account = b.ig_backend_account || null;
       BACKEND.mail = !!b.ig_backend_mail;
       BACKEND.cookieOnly = !!b.ig_backend_cookie_only;
+      BACKEND.task = b.ig_backend_task || (BACKEND.cookieOnly ? "cookies" : "twofa");
+      BACKEND.sendCookie = !!b.ig_backend_send_cookie;
+      BACKEND.twofaBot = !!b.ig_backend_twofa_bot;
     } catch (e) {}
     buildMenu();
     try { await loadAccountIdentity(); } catch (e) {}

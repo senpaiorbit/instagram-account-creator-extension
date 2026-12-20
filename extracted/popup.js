@@ -9,6 +9,7 @@ const K = {
   backendKey: "ig_backend_key",
   backendTwofa: "ig_backend_twofa",
   backendBot: "ig_bot",
+  backendTask: "ig_task_mode",
   backendSession: "ig_backend_session",
   backendLast: "ig_backend_last",
 };
@@ -505,7 +506,7 @@ const renderProbe = (probe) => {
 
 const loadBackend = async () => {
   const r = await chrome.storage.local.get([
-    K.backendUrl, K.backendKey, K.backendTwofa, K.backendBot, K.backendLast,
+    K.backendUrl, K.backendKey, K.backendTwofa, K.backendBot, K.backendTask, K.backendLast,
     "ig_backend_probe", "ig_backend_loop",
   ]);
   const storedTwofa = String(r[K.backendTwofa] || "").trim();
@@ -515,6 +516,7 @@ const loadBackend = async () => {
     ? BACKEND_DEFAULT_TWOFA
     : storedTwofa;
   $("backendBot").value = r[K.backendBot] || "PayGoeasy_bot";
+  $("backendTask").value = r[K.backendTask] || "auto";
   $("backendLoop").checked = r.ig_backend_loop !== false;
   renderBackend(r[K.backendLast] || null);
   renderProbe(r.ig_backend_probe || null);
@@ -526,6 +528,7 @@ const saveBackend = async () => {
     [K.backendKey]: $("backendKey").value.trim(),
     [K.backendTwofa]: $("backendTwofa").value.trim(),
     [K.backendBot]: $("backendBot").value,
+    [K.backendTask]: $("backendTask").value,
   });
 };
 
@@ -620,12 +623,9 @@ $("backendStop").addEventListener("click", async () => {
   }
 });
 
-for (const id of ["backendUrl", "backendKey", "backendTwofa", "backendBot"]) {
+for (const id of ["backendUrl", "backendKey", "backendTwofa", "backendBot", "backendTask"]) {
   $(id).addEventListener("change", async () => {
     await saveBackend();
-    if (id === "backendBot" && ["Taskl1_bot", "taskazk_bot"].includes($("backendBot").value)) {
-      await chrome.storage.local.set({ [K.mailProvider]: "instatempmail" });
-    }
   });
 }
 

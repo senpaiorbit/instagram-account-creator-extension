@@ -438,11 +438,22 @@
       <div class="field">
         <label class="lbl" for="backendBot">Instagram task bot</label>
         <select id="backendBot">
-          <option value="PayGoeasy_bot">@PayGoeasy_bot — provides email</option>
-          <option value="Taskl1_bot">@Taskl1_bot — cookies only</option>
-          <option value="taskazk_bot">@taskazk_bot — cookies only</option>
+          <option value="EasyIncomeX0Bot">@EasyIncomeX0Bot — 2FA only, no cookie</option>
+          <option value="Taskl1_bot">@Taskl1_bot — cookie only, no 2FA</option>
+          <option value="taskazk_bot">@taskazk_bot — cookie only, no 2FA</option>
+          <option value="PayGoeasy_bot">@PayGoeasy_bot — email + 2FA</option>
         </select>
-        <div class="hint">Cookie-only bots use <b>Instagram Temp Mail</b> (instatempmail.com) automatically. @PayGoeasy_bot keeps using the email it sends.</div>
+        <div class="hint">Tasks without an email/number use the default phone signup and the number panel. If Instagram shows a captcha, solve it in the page; the flow waits and resumes.</div>
+      </div>
+      <div class="field">
+        <label class="lbl" for="backendTask">Task mode</label>
+        <select id="backendTask">
+          <option value="auto">Auto — follow the selected bot</option>
+          <option value="twofa">2FA only — no cookie</option>
+          <option value="cookies">Cookie only — no 2FA</option>
+          <option value="twofa+cookies">2FA + full cookie</option>
+        </select>
+        <div class="hint">Auto: EasyIncomeX0Bot = 2FA only; Taskl1_bot = cookie only; PayGoeasy_bot = email + 2FA.</div>
       </div>
       <button class="btn btn-primary" id="backendRun">Run create-task preset</button>
       <div class="btn-row">

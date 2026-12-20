@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Instagram Account Creator",
-  "version": "1.52.1",
+  "version": "1.53.0",
   "description": "Create Instagram and Facebook accounts: automatic email codes, page-mode detection, desktop mode, 2FA, cookie copy, and a three-window Facebook OTP loop.",
   "permissions": [
     "storage",

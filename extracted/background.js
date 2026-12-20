@@ -781,21 +781,43 @@ const BACKEND_CLIENT_ID = "ig-extension";
 
 const IG_BOT_KEY = "ig_bot";
 const IG_BOT_DEFAULT = "PayGoeasy_bot";
+const IG_TASK_KEY = "ig_task_mode";
 const IG_BOTS = {
-  PayGoeasy_bot: {
-    label: "@PayGoeasy_bot — provides email",
-    cookieOnly: false,
+  EasyIncomeX0Bot: {
+    label: "@EasyIncomeX0Bot — 2FA only, no cookie",
+    task: "twofa",
+    sendCookie: false,
     autoMail: false,
+    defaultPhone: true,
+    twofaBot: true,
+    confirm: "twofa",
   },
   Taskl1_bot: {
-    label: "@Taskl1_bot — cookies only",
-    cookieOnly: true,
-    autoMail: true,
+    label: "@Taskl1_bot — cookie only, no 2FA",
+    task: "cookies",
+    sendCookie: true,
+    autoMail: false,
+    defaultPhone: true,
+    twofaBot: false,
+    confirm: "cookie",
   },
   taskazk_bot: {
-    label: "@taskazk_bot — cookies only",
-    cookieOnly: true,
-    autoMail: true,
+    label: "@taskazk_bot — cookie only, no 2FA",
+    task: "cookies",
+    sendCookie: true,
+    autoMail: false,
+    defaultPhone: true,
+    twofaBot: false,
+    confirm: "cookie",
+  },
+  PayGoeasy_bot: {
+    label: "@PayGoeasy_bot — email + 2FA",
+    task: "twofa",
+    sendCookie: false,
+    autoMail: false,
+    defaultPhone: false,
+    twofaBot: false,
+    confirm: "registered",
   },
 };
 
@@ -803,6 +825,19 @@ const backendBot = async () => {
   const r = await chrome.storage.local.get([IG_BOT_KEY]).catch(() => ({}));
   const id = String(r[IG_BOT_KEY] || IG_BOT_DEFAULT).replace(/^@/, "");
   return IG_BOTS[id] ? id : IG_BOT_DEFAULT;
+};
+
+const backendTaskMode = async (profile) => {
+  const r = await chrome.storage.local.get([IG_TASK_KEY]).catch(() => ({}));
+  const override = String(r[IG_TASK_KEY] || "auto");
+  if (["twofa", "cookies", "twofa+cookies"].includes(override)) return override;
+  return (profile && profile.task) || "twofa";
+};
+
+const backendSendCookie = (profile, task) => {
+  if (task === "cookies" || task === "twofa+cookies") return true;
+  if (task === "twofa") return false;
+  return !!(profile && profile.sendCookie);
 };
 
 const backendConfig = async () => Bridge.config({
@@ -1086,7 +1121,7 @@ const backendParseAccount = (text) => {
   };
   return {
     fullName: pick(/(?:First name|Full name):\s*([^\n]+)/i),
-    username: pick(/Login:\s*([^\s\n]+)/i),
+    username: pick(/(?:Login|Username|User name):\s*([^\s\n]+)/i),
     password: pick(/Password:\s*([^\s\n]+)/i),
     email: pick(/Email:\s*([^\s\n]+)/i),
   };
@@ -1272,6 +1307,8 @@ const backendInstagramCookie = async () => {
 };
 
 const backendSubmitCookie = async (cfg, sessionId, supplied) => {
+  const bot = await backendBot();
+  await Bridge.setTarget(cfg, bot).catch(() => null);
   let cookie = String(supplied || "").trim();
   if (!cookie || !/(^|;\s*)sessionid=/.test(cookie)) {
     cookie = await backendInstagramCookie();
@@ -1291,12 +1328,45 @@ const backendSubmitCookie = async (cfg, sessionId, supplied) => {
   };
 };
 
+const backendConfirmTwoFa = async (cfg, sessionId) => {
+  const bot = await backendBot();
+  await Bridge.setTarget(cfg, bot).catch(() => null);
+  await backendClickWhenReady(cfg, sessionId, "Ok, done", 25, 12000, { probe: false }).catch(() => null);
+  const report = await backendScanSession(
+    cfg,
+    sessionId,
+    (messages) => {
+      for (const message of messages.slice().reverse()) {
+        if (message.direction !== "in") continue;
+        const text = String(message.text || "").trim();
+        if (/task (?:is )?complete|report (?:has been )?received|payment will be credited|2fa.*(?:set|enabled)|account.*(?:verified|registered)|success/i.test(text)) {
+          return text;
+        }
+      }
+      return null;
+    },
+    30000
+  );
+  return {
+    ok: true,
+    confirmed: true,
+    button: "2FA Set",
+    reply: report.hit || "2FA submitted",
+    at: Date.now(),
+  };
+};
+
 const backendFinishTask = async (cfg, sessionId, opts = {}) => {
   const bot = await backendBot();
-  if (opts.cookieOnly || IG_BOTS[bot].cookieOnly) {
-    return await backendSubmitCookie(cfg, sessionId, opts.cookie);
+  const profile = IG_BOTS[bot] || IG_BOTS[IG_BOT_DEFAULT];
+  const task = opts.task || await backendTaskMode(profile);
+  if (task === "twofa" || task === "twofa+cookies") {
+    const result = profile.confirm === "registered"
+      ? await backendConfirmRegistration(cfg, sessionId)
+      : await backendConfirmTwoFa(cfg, sessionId);
+    if (!result.ok || task === "twofa") return result;
   }
-  return await backendConfirmRegistration(cfg, sessionId);
+  return await backendSubmitCookie(cfg, sessionId, opts.cookie);
 };
 
 const backendConfirmRegistration = async (cfg, sessionId) => {
@@ -1386,8 +1456,9 @@ const backendFindAccount = async (cfg, sessionId, timeout) => {
 const BACKEND_STATE_KEYS = [
   "ig_backend_session", "ig_backend_cursor", "ig_backend_assist", "ig_backend_account",
   "ig_backend_last", "ig_backend_probe", "ig_backend_restarts",
-  "ig_backend_mail", "ig_backend_cookie_only", "ig_mail_inbox",
-  "ig_create_state", "ig_signup_email", "ig_signup_mobile", "ig_signup_use_mobile",
+  "ig_backend_mail", "ig_backend_cookie_only", "ig_backend_task", "ig_backend_send_cookie",
+  "ig_backend_twofa_bot", "ig_backend_number", "ig_backend_number_country", "ig_backend_number_bot",
+  "ig_mail_inbox", "ig_create_state", "ig_signup_email", "ig_signup_mobile", "ig_signup_use_mobile",
   "ig_signup_name", "ig_signup_user", "ig_signup_pass", "ig_signup_auto",
   "ig_username", "ig_password",
 ];
@@ -1591,11 +1662,13 @@ const backendResetForRetry = async () => {
   await backendClearState();
 };
 
-const instagramSignupUrl = async () =>
-  "https://www.instagram.com/accounts/signup/email/";
+const instagramSignupUrl = async (useMobile = false) =>
+  useMobile
+    ? "https://www.instagram.com/accounts/signup/phone/"
+    : "https://www.instagram.com/accounts/signup/email/";
 
-const ensureInstagramTab = async () => {
-  const signupUrl = await instagramSignupUrl();
+const ensureInstagramTab = async (useMobile = false) => {
+  const signupUrl = await instagramSignupUrl(useMobile);
   const tabs = await chrome.tabs.query({ url: "https://www.instagram.com/*" });
   let tab = (tabs || []).find((item) => item.id) || null;
   if (!tab) {
@@ -1620,6 +1693,11 @@ const sendBackendCreate = async (tabId, account, restarts = 0, opts = {}) => {
       const response = await chrome.tabs.sendMessage(tabId, {
         action: "backendCreate", account, restarts,
         mail: !!opts.mail, cookieOnly: !!opts.cookieOnly,
+        useMobile: !!opts.useMobile,
+        mobile: opts.mobile || account.mobile || "",
+        task: opts.task || "",
+        sendCookie: !!opts.sendCookie,
+        twofaBot: !!opts.twofaBot,
       });
       if (response && response.ok) return response;
       last = (response && response.error) || "";
@@ -1641,6 +1719,8 @@ const backendPresetOnce = async (restarts = 0) => {
   if (other) pushLog("backend preset: stopped the Facebook bridge session");
   const bot = await backendBot();
   const profile = IG_BOTS[bot];
+  const task = await backendTaskMode(profile);
+  const sendCookie = backendSendCookie(profile, task);
   const target = await Bridge.setTarget(cfg, bot);
   if (target.ok) pushLog("backend preset: target bot @" + target.target);
   cfg.sessionId = "";
@@ -1665,8 +1745,15 @@ const backendPresetOnce = async (restarts = 0) => {
   if (!account || !account.username || !account.password) {
     throw new Error("Bot did not send account details (Name/Login/Password)");
   }
+  account.fullName = account.fullName || "Alex Morgan";
 
-  if (profile.autoMail) {
+  if (profile.defaultPhone) {
+    const number = await backendGetInstagramNumber(cfg, sessionId);
+    account.mobile = number.phone;
+    account.phone = number.phone;
+    account.country = number.country;
+    pushLog("backend preset: default phone signup " + number.phone + " (" + number.country + ")");
+  } else if (profile.autoMail) {
     await chrome.storage.local.set({ ig_mail_provider: "instatempmail" });
     const existing = await getBox();
     if (restarts > 0 && existing && existing.email) {
@@ -1678,28 +1765,39 @@ const backendPresetOnce = async (restarts = 0) => {
       pushLog("backend preset: " + bot + " mailbox " + box.email);
     }
   }
-  if (!account.email) {
-    throw new Error("Bot did not send an email and no mailbox was created");
+  if (!account.email && !account.mobile) {
+    throw new Error("Bot did not send an email or mobile number");
   }
 
   await chrome.storage.local.set({
     ig_backend_assist: true,
     ig_backend_account: account,
     ig_backend_bot: bot,
+    ig_backend_task: task,
+    ig_backend_send_cookie: sendCookie,
+    ig_backend_twofa_bot: !!profile.twofaBot,
     ig_backend_mail: !!profile.autoMail,
-    ig_backend_cookie_only: !!profile.cookieOnly,
-    ig_signup_email: account.email,
+    ig_backend_cookie_only: task === "cookies",
+    ig_signup_email: account.email || "",
+    ig_signup_mobile: account.mobile || "",
+    ig_signup_use_mobile: !!account.mobile,
     ig_signup_name: account.fullName,
     ig_signup_user: account.username,
     ig_signup_pass: account.password,
     ig_signup_auto: !!profile.autoMail,
   });
+  await chrome.storage.local.set({ ig_wall_mode: "pause" });
 
-  const tab = await ensureInstagramTab();
+  const tab = await ensureInstagramTab(!!account.mobile);
   try {
     await sendBackendCreate(tab.id, account, restarts, {
       mail: profile.autoMail,
-      cookieOnly: profile.cookieOnly,
+      cookieOnly: task === "cookies",
+      useMobile: !!account.mobile,
+      mobile: account.mobile || "",
+      task,
+      sendCookie,
+      twofaBot: !!profile.twofaBot,
     });
   } catch (e) {
     await chrome.storage.local.set({ ig_backend_assist: false });
@@ -1981,6 +2079,59 @@ const fbSmsCode = async (cfg, sessionId, timeout) => {
             const hit = label.match(/(?:^|\D)(\d{4,8})(?!\d)/);
             if (hit) return hit[1];
           }
+        }
+      }
+      return null;
+    },
+    timeout
+  );
+  return found.hit || "";
+};
+
+const backendGetInstagramNumber = async (cfg, sessionId) => {
+  const taskBot = await backendBot();
+  const numberBot = await fbNumberBot();
+  const target = await Bridge.setTarget(cfg, numberBot);
+  if (!target.ok) throw new Error(target.error || "Could not target the number panel bot");
+  await chrome.storage.local.set({
+    ig_backend_bot: taskBot,
+    ig_backend_number_bot: numberBot,
+  });
+  await Bridge.send(cfg, { msg: "/start", type: "text", wait: 15 }).catch(() => {});
+  const number = await fbGetNumber(cfg, sessionId);
+  await chrome.storage.local.set({
+    ig_backend_number: number.phone,
+    ig_backend_number_country: number.country,
+  });
+  return number;
+};
+
+const backendInstagramSmsCode = async (phone, timeout = 45000) => {
+  const cfg = await backendConfig();
+  if (!cfg.sessionId) throw new Error("No backend session");
+  const numberBot = await fbNumberBot();
+  await Bridge.setTarget(cfg, numberBot).catch(() => null);
+  await backendSendText(cfg, cfg.sessionId, "STATUS", 15000).catch(() => {});
+  const phoneDigits = String(phone || "").replace(/\D/g, "");
+  const found = await backendScanSession(
+    cfg,
+    cfg.sessionId,
+    (messages) => {
+      for (const message of messages.slice().reverse()) {
+        if (message.direction !== "in") continue;
+        const text = String(message.text || "").trim();
+        const buttons = (message.buttons || []).flat().map((button) => backendButtonLabel(button));
+        const haystack = [text].concat(buttons).join(" ");
+        const panelish = /OTP|code|verification|SMS|waiting for OTP|FB OTP PANEL|☎️/i.test(haystack) ||
+          (phoneDigits && haystack.replace(/\D/g, "").includes(phoneDigits));
+        if (!panelish) continue;
+        // Remove the assigned number first so its 6-digit run is not read as the OTP.
+        const cleaned = text.replace(/\+\d[\d\s-]{6,}\d/g, " ").replace(/\b\d{10,15}\b/g, " ");
+        const code = backendCode(cleaned, 6) || backendCode(cleaned, 5) || backendCode(cleaned, 4);
+        if (code && !phoneDigits.includes(code)) return code;
+        for (const label of buttons) {
+          const hit = label.match(/(?:^|\D)(\d{4,8})(?!\d)/);
+          if (hit && !phoneDigits.includes(hit[1])) return hit[1];
         }
       }
       return null;
@@ -3144,13 +3295,46 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.action === "ig.backend.smsCode") {
+    (async () => {
+      try {
+        const code = await backendInstagramSmsCode(msg.phone || "");
+        sendResponse(code ? { ok: true, code } : { ok: false, error: "No SMS code from the number panel" });
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message || String(e) });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.action === "ig.backend.twofaStart") {
+    (async () => {
+      try {
+        const cfg = await backendConfig();
+        if (!cfg.sessionId) throw new Error("No backend session");
+        const bot = await backendBot();
+        await Bridge.setTarget(cfg, bot).catch(() => null);
+        const flow = await backendClickWhenReady(cfg, cfg.sessionId, "2FA Set", 25, 30000, { probe: false });
+        const step = flow && flow.steps && flow.steps[0];
+        sendResponse({ ok: !!flow, clicked: !!(flow && (!step || step.status !== "skipped")) });
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message || String(e) });
+      }
+    })();
+    return true;
+  }
+
   if (msg.action === "ig.backend.confirm") {
     (async () => {
       try {
         const cfg = await backendConfig();
         if (!cfg.sessionId) throw new Error("No backend session");
         const result = await backendFinishTask(cfg, cfg.sessionId, {
-          cookie: msg.cookie, cookieOnly: !!msg.cookieOnly,
+          cookie: msg.cookie,
+          cookieOnly: !!msg.cookieOnly,
+          task: msg.task,
+          sendCookie: !!msg.sendCookie,
+          twofaSecret: msg.twofaSecret,
         });
         sendResponse(result);
       } catch (e) {
