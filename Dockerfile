@@ -15,6 +15,6 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt \
     && python -m playwright install --with-deps chromium
 
-COPY bot.py instagram_flow.py otp_farm.py ./
+COPY bot.py instagram_flow.py otp_farm.py proxy_pool.py ./
 
 CMD ["python", "bot.py"]
