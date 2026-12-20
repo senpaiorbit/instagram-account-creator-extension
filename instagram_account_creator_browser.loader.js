@@ -1,4 +1,4 @@
-/* Instagram Account Creator — tiny loader v1.53.4
+/* Instagram Account Creator — tiny loader v1.53.5
  * Paste this into the browser DevTools Console, then choose the downloaded
  * instagram_account_creator_browser.standalone.js file when prompted.
  */
@@ -26,12 +26,19 @@
       try {
         const text = await file.text();
         const url = URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
-        try {
-          await import(url);
-        } finally {
-          setTimeout(() => URL.revokeObjectURL(url), 60000);
-        }
-        button.remove();
+        const script = document.createElement("script");
+        script.src = url;
+        script.onload = () => {
+          URL.revokeObjectURL(url);
+          button.remove();
+        };
+        script.onerror = () => {
+          URL.revokeObjectURL(url);
+          button.textContent = "Load IG Creator";
+          button.disabled = false;
+          alert("Could not execute the file.");
+        };
+        document.documentElement.appendChild(script);
       } catch (error) {
         button.textContent = "Load IG Creator";
         button.disabled = false;

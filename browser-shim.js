@@ -499,7 +499,7 @@
       sendMessage: (message, callback) =>
         dispatch(target, message, { id: "browser-script", tab: currentTab() }, callback, currentRuntimeListener),
       getURL: (path) => path,
-      getManifest: () => ({ version: "1.53.4" }),
+      getManifest: () => ({ version: "1.53.5" }),
     };
   };
 
