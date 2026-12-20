@@ -33,5 +33,5 @@ The browser cookie is kept. The extension requests a new phone number or a new m
 
 ## Version
 
-Manifest: `2.0.0.1` (Chrome manifest versions cannot contain letters).  
+Manifest: `2.0.0.2` (Chrome manifest versions cannot contain letters).  
 UI label: `2.0 Beta 1`.

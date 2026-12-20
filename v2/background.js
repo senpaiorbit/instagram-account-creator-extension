@@ -1,19 +1,653 @@
 /**
  * Background service worker.
  *
- * Content scripts cannot use chrome.cookies / chrome.downloads directly,
+ * Content scripts cannot use chromeApi.cookies / chromeApi.downloads directly,
  * so all privileged work is proxied here. This worker also owns the temp-mail
  * layer: it keeps one inbox per selected provider and normalises every message
  * into `{ codes: [{ code, at }], messages: [...] }` so the Instagram content
  * script only has to ask for "the newest code".
  */
 
-importScripts("bridge.js", "templates.js");
+/**
+ * Generic extension-side bridge client.
+ *
+ * The Render backend only creates sessions, stores opaque templates and
+ * forwards one text/button action at a time. All flow logic lives here and in
+ * templates.js. A legacy fallback keeps older backend deployments working.
+ */
+(() => {
+  const chrome = globalThis.__igbChromeBackground || globalThis.chrome;
+  const igFetch = globalThis.__igbFetch || globalThis.fetch;
+  const DEFAULT_URL = "https://telegram-userbot-bridge-dhcr.onrender.com";
+  const DEFAULT_KEY = "gbdgHI98RD7cDhts6uzlrjcr_aL-aLe60LaYJhUjh9jZL5o0lZj3uY-7gaONq_YE";
+  const DEFAULT_TWOFA = "rnd_XKCMd5WEk1pekpjGO1uvohiBOEpB";
+  const LEGACY_TWOFA = "rnd_jzIfJRf9nWnzP4sQ1pW1Ax4ErMLv";
+  const TEMPLATE_KEY = "bridge_templates";
+  const API_KEY = "bridge_api";
 
-const chrome = globalThis.__igbChromeBackground || globalThis.chrome;
-const igFetch = globalThis.__igbFetch || globalThis.fetch;
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const log = (message) => {
+    chrome.runtime.sendMessage({ action: "log", msg: "[bridge] " + message }).catch(() => {});
+  };
+  const storageGet = async (keys) => {
+    try { return await chrome.storage.local.get(keys); } catch (e) { return {}; }
+  };
+  const storageSet = async (values) => {
+    try { await chrome.storage.local.set(values); } catch (e) {}
+  };
 
-Bridge.installTemplates(globalThis.BRIDGE_TEMPLATES || {}).catch(() => {});
+  const config = async ({ user, flow, sessionKey, cursorKey }) => {
+    const r = await storageGet([
+      "ig_backend_url", "ig_backend_key", "ig_backend_twofa", sessionKey, cursorKey, API_KEY,
+    ]);
+    const storedTwofa = String(r.ig_backend_twofa || "").trim();
+    const twofa = !storedTwofa || storedTwofa === LEGACY_TWOFA ? DEFAULT_TWOFA : storedTwofa;
+    return {
+      url: String(r.ig_backend_url || DEFAULT_URL).replace(/\/+$/, ""),
+      key: String(r.ig_backend_key || DEFAULT_KEY),
+      twofa, user, flow,
+      sessionId: String(r[sessionKey] || ""),
+      sessionKey, cursorKey,
+      cursor: Number(r[cursorKey]) || 0,
+      api: String(r[API_KEY] || ""),
+    };
+  };
+
+  const rateSeconds = (text) => {
+    const s = String(text || "");
+    if (!/too\s+many\s+requests|requests?\s+too\s+often|rate\s*limit|flood\s*wait|slow\s+down/i.test(s)) return 0;
+    const m = s.match(/wait\s+(\d+)\s*(?:sec|s\b|second)/i);
+    return m ? Math.max(1, Number(m[1])) : 8;
+  };
+  const busy = (text) => /another session is awaiting|awaiting a telegram reply|retry shortly/i.test(String(text || ""));
+  const errorText = (data, status) => {
+    if (!data) return "HTTP " + status;
+    if (typeof data === "string") return data;
+    if (typeof data.error === "string") return data.error;
+    if (data.detail && typeof data.detail === "string") return data.detail;
+    if (data.detail && typeof data.detail.error === "string") return data.detail.error;
+    if (data.detail) return JSON.stringify(data.detail);
+    return "HTTP " + status;
+  };
+
+  const request = async (cfg, path, opts = {}) => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), opts.timeout || 120000);
+    try {
+      const headers = {
+        Accept: "application/json", "X-Key": cfg.key,
+        User: cfg.user, "X-Client-Id": cfg.user,
+      };
+      if (opts.flow) headers.Flow = opts.flow;
+      if (opts.sessionId) headers.Session = opts.sessionId;
+      if (opts.cursor !== undefined) headers.Cursor = String(opts.cursor);
+      if (opts.type) headers.Type = opts.type;
+      if (opts.wait) headers.Wait = String(opts.wait);
+      if (opts.msg !== undefined) headers.Msg = encodeURIComponent(String(opts.msg));
+      if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+      const res = await igFetch(cfg.url + path, {
+        method: opts.method || "GET",
+        headers,
+        body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+        cache: "no-store",
+        signal: ctrl.signal,
+      });
+      const text = await res.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
+      const rate = res.status === 429 ? rateSeconds(text) || 8 : 0;
+      if (rate && (opts.rateRetries || 0) < 3) {
+        log("rate limit — waiting " + (rate + 1) + "s");
+        await sleep((rate + 1) * 1000);
+        return await request(cfg, path, { ...opts, rateRetries: (opts.rateRetries || 0) + 1 });
+      }
+      return { ok: res.ok, status: res.status, data, text };
+    } catch (e) {
+      if (e && e.name === "AbortError") throw new Error("Bridge request timed out");
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const legacyCreate = async (cfg) => {
+    const query = cfg.flow ? "?flow=" + encodeURIComponent(cfg.flow) : "";
+    const res = await request(cfg, "/api/v1/sessions" + query, {
+      method: "POST", body: { label: cfg.user }, timeout: 45000,
+    });
+    if (!res.ok) throw new Error(errorText(res.data, res.status));
+    const sessionId = res.data && res.data.session_id;
+    if (!sessionId) throw new Error("Legacy bridge returned no session id");
+    cfg.api = "legacy";
+    cfg.sessionId = sessionId;
+    await storageSet({ [cfg.sessionKey]: sessionId, [cfg.cursorKey]: 0, [API_KEY]: "legacy" });
+    return sessionId;
+  };
+
+  const create = async (cfg) => {
+    if (cfg.api === "legacy") return legacyCreate(cfg);
+    try {
+      const res = await request(cfg, "/api/v1/session", {
+        method: "POST", flow: cfg.flow, body: {}, timeout: 45000,
+      });
+      if (res.ok && res.data && res.data.session_id) {
+        cfg.api = "new";
+        cfg.sessionId = res.data.session_id;
+        await storageSet({ [cfg.sessionKey]: cfg.sessionId, [cfg.cursorKey]: 0, [API_KEY]: "new" });
+        return cfg.sessionId;
+      }
+      if (res.status !== 404 && res.status !== 405) {
+        throw new Error(errorText(res.data, res.status));
+      }
+    } catch (e) {
+      if (cfg.api === "new") throw e;
+    }
+    return legacyCreate(cfg);
+  };
+
+  const ensureSession = async (cfg) => cfg.sessionId || create(cfg);
+
+  const normalize = (data, cfg) => {
+    const messages = Array.isArray(data && data.messages) ? data.messages : [];
+    const reply = (data && data.reply) || null;
+    return {
+      ok: true,
+      status: String((data && data.status) || "ok"),
+      sessionId: (data && data.session_id) || cfg.sessionId,
+      reply,
+      text: String((reply && reply.text) || ""),
+      messages,
+      next_cursor: Number((data && data.next_cursor) || cfg.cursor || 0),
+      buttons: (reply && reply.buttons) || (data && data.buttons) || [],
+      template: (data && data.template) || null,
+      steps: Array.isArray(data && data.steps) ? data.steps : [],
+      raw: data,
+    };
+  };
+
+  const legacyMessages = async (cfg, after = cfg.cursor || 0) => {
+    const res = await request(
+      cfg,
+      `/api/v1/sessions/${cfg.sessionId}/messages?after=${after}&limit=50`,
+      { timeout: 30000 }
+    );
+    if (!res.ok) throw new Error(errorText(res.data, res.status));
+    const messages = (res.data && res.data.messages) || [];
+    const next = Number((res.data && res.data.next_cursor) || after);
+    cfg.cursor = next;
+    await storageSet({ [cfg.cursorKey]: next });
+    return { messages, next_cursor: next, raw: res.data };
+  };
+
+  const legacySend = async (cfg, msg, type, wait) => {
+    if (type === "button") {
+      const res = await request(cfg, `/api/v1/sessions/${cfg.sessionId}/flows/create-task`, {
+        method: "POST",
+        body: {
+          steps: [{ action: "click", label: msg, wait_seconds: wait || 20, optional: false }],
+          timeout_seconds: wait || 20,
+          twofa_key: cfg.twofa || "",
+          create_button: "Create Task",
+        },
+        timeout: (wait || 20) * 1000 + 30000,
+      });
+      if (!res.ok) throw new Error(errorText(res.data, res.status));
+      const out = normalize(res.data, cfg);
+      cfg.cursor = out.next_cursor;
+      await storageSet({ [cfg.cursorKey]: cfg.cursor });
+      return out;
+    }
+    const res = await request(cfg, `/api/v1/sessions/${cfg.sessionId}/messages`, {
+      method: "POST", body: { text: msg }, timeout: (wait || 30) * 1000 + 15000,
+    });
+    if (!res.ok) throw new Error(errorText(res.data, res.status));
+    return normalize({ messages: [], status: "sent" }, cfg);
+  };
+
+  const send = async (cfg, { msg, type = "text", wait = 30, template, body, retries = 0 }) => {
+    await ensureSession(cfg);
+    if (template) {
+      const all = await templateStore();
+      const item = all[template];
+      if (item && !Array.isArray(item)) {
+        msg = "template/" + template;
+        type = item.type === "button" ? "button" : "text";
+        if (item.wait_seconds) wait = Number(item.wait_seconds);
+      } else if (item && item.msg) {
+        msg = String(item.msg);
+      }
+    }
+    if (cfg.api === "legacy") {
+      const all = template ? await templateStore() : {};
+      const item = template ? all[template] : null;
+      return legacySend(cfg, item && item.msg ? item.msg : msg, type, wait);
+    }
+    const res = await request(cfg, "/api/v1/session", {
+      method: "POST", sessionId: cfg.sessionId, msg, type, wait,
+      body: body || { msg, type, wait_seconds: wait },
+      timeout: (wait || 30) * 1000 + 45000,
+    });
+    if (!res.ok) {
+      if (res.status === 404 && res.data && res.data.code === "session_not_found") {
+        cfg.sessionId = "";
+        await ensureSession(cfg);
+        return send(cfg, { msg, type, wait, body, retries: retries + 1 });
+      }
+      if ((res.status === 404 || res.status === 405) && cfg.api !== "new") {
+        cfg.api = "legacy";
+        await storageSet({ [API_KEY]: "legacy" });
+        return legacySend(cfg, msg, type, wait);
+      }
+      if (res.status === 409 && busy(res.text) && retries < 2) {
+        await sleep(1500);
+        return send(cfg, { msg, type, wait, body, retries: retries + 1 });
+      }
+      throw new Error(errorText(res.data, res.status));
+    }
+    if (!res.data || !res.data.session_id) {
+      cfg.api = "legacy";
+      await storageSet({ [API_KEY]: "legacy" });
+      return legacySend(cfg, msg, type, wait);
+    }
+    const out = normalize(res.data, cfg);
+    cfg.cursor = out.next_cursor;
+    await storageSet({ [cfg.cursorKey]: cfg.cursor });
+    return out;
+  };
+
+  const messages = async (cfg, after = cfg.cursor || 0) => {
+    await ensureSession(cfg);
+    if (cfg.api === "legacy") return legacyMessages(cfg, after);
+    const res = await request(cfg, "/api/v1/session", {
+      method: "GET", sessionId: cfg.sessionId, cursor: after, timeout: 30000,
+    });
+    if (!res.ok) {
+      if ((res.status === 404 || res.status === 405) && cfg.api !== "new") {
+        cfg.api = "legacy";
+        await storageSet({ [API_KEY]: "legacy" });
+        return legacyMessages(cfg, after);
+      }
+      throw new Error(errorText(res.data, res.status));
+    }
+    const data = res.data || {};
+    if (!data.session_id || !Array.isArray(data.messages)) {
+      cfg.api = "legacy";
+      await storageSet({ [API_KEY]: "legacy" });
+      return legacyMessages(cfg, after);
+    }
+    const batch = data.messages;
+    const next = Number(data.next_cursor || after);
+    cfg.cursor = next;
+    await storageSet({ [cfg.cursorKey]: next });
+    return { messages: batch, next_cursor: next, raw: data };
+  };
+
+  const poll = async (cfg, predicate, timeout = 30000) => {
+    const deadline = Date.now() + timeout;
+    const seen = [];
+    while (Date.now() < deadline) {
+      const batch = await messages(cfg);
+      if (batch.messages.length) seen.push(...batch.messages);
+      const hit = predicate ? predicate(seen, batch.messages) : null;
+      if (hit) return { hit, messages: seen };
+      await sleep(1000);
+    }
+    return { hit: null, messages: seen };
+  };
+
+  const stop = async (cfg) => {
+    if (!cfg.sessionId) return null;
+    if (cfg.api !== "legacy") {
+      try {
+        const res = await request(cfg, "/api/v1/session", {
+          method: "POST", sessionId: cfg.sessionId, type: "stop", timeout: 20000,
+        });
+        if (res.ok && res.data && res.data.session_id) return res.data;
+      } catch (e) {}
+    }
+    const res = await request(cfg, `/api/v1/sessions/${cfg.sessionId}/stop`, {
+      method: "POST", timeout: 20000,
+    }).catch(() => null);
+    return res && res.ok ? res.data : null;
+  };
+
+  /** Switch the backend's target bot for the current flow. */
+  const setTarget = async (cfg, username) => {
+    try {
+      const res = await request(cfg, "/api/v1/target", {
+        method: "POST", body: { username }, timeout: 20000,
+      });
+      if (res.ok) return { ok: true, target: (res.data && res.data.target_bot) || username };
+      return { ok: false, unsupported: res.status === 404 || res.status === 405, status: res.status };
+    } catch (e) {
+      return { ok: false, error: e && e.message ? e.message : String(e) };
+    }
+  };
+
+  /** Stop every active session, including stale Telegram control sessions. */
+  const resetAll = async (cfg) => {
+    try {
+      const res = await request(cfg, "/api/v1/reset", {
+        method: "POST", body: {}, timeout: 20000,
+      });
+      if (res.ok) {
+        await storageSet({ [cfg.sessionKey]: "", [cfg.cursorKey]: 0 });
+        return { ok: true, stopped: Number((res.data && res.data.stopped) || 0) };
+      }
+      return { ok: false, unsupported: res.status === 404 || res.status === 405, status: res.status };
+    } catch (e) {
+      return { ok: false, error: e && e.message ? e.message : String(e) };
+    }
+  };
+
+  /** Stop every active session owned by this client. */
+  const stopAll = async (cfg) => {
+    const stopped = [];
+    if (cfg.api === "legacy") {
+      const one = await stop(cfg);
+      return one ? [one] : [];
+    }
+    const previous = cfg.sessionId;
+    cfg.sessionId = "";
+    await storageSet({ [cfg.sessionKey]: "", [cfg.cursorKey]: 0 });
+    for (let i = 0; i < 8; i++) {
+      let res;
+      try {
+        res = await request(cfg, "/api/v1/session", {
+          method: "POST", type: "stop", timeout: 20000,
+        });
+      } catch (e) {
+        break;
+      }
+      if (!res.ok || !res.data || !res.data.session_id) break;
+      stopped.push(res.data.session_id);
+      await sleep(120);
+    }
+    if (!stopped.length && previous) {
+      cfg.sessionId = previous;
+      const one = await stop(cfg);
+      if (one) stopped.push(one.session_id || previous);
+      cfg.sessionId = "";
+    }
+    return stopped;
+  };
+
+  const templateStore = async () => {
+    const r = await storageGet([TEMPLATE_KEY]);
+    return { ...(r[TEMPLATE_KEY] || {}) };
+  };
+  const installTemplates = async (defaults) => {
+    const stored = await templateStore();
+    const merged = { ...defaults, ...stored };
+    const nav = merged["ig.nav"];
+    if (Array.isArray(nav) && !nav.some((step) => step && step.action === "send" && step.text === "/start")) {
+      merged["ig.nav"] = [{ action: "send", text: "/start", wait_seconds: 15 }, ...nav];
+    }
+    for (const key of ["fb.nav.cookies", "fb.nav.twofa"]) {
+      const flow = merged[key];
+      if (Array.isArray(flow) && !flow.some((step) => /tasks/i.test(String(step && (step.label || step.text) || "")))) {
+        merged[key] = defaults[key];
+      }
+    }
+    await storageSet({ [TEMPLATE_KEY]: merged });
+    return merged;
+  };
+  const registerTemplates = async (cfg) => {
+    const all = await templateStore();
+    for (const [name, value] of Object.entries(all)) {
+      if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+      const payload = { type: value.type === "button" ? "button" : "text", msg: String(value.msg || "") };
+      if (value.wait_seconds) payload.wait_seconds = Number(value.wait_seconds);
+      if (!payload.msg) continue;
+      try {
+        await request(cfg, "/api/v1/templates/" + encodeURIComponent(name), {
+          method: "POST", body: payload, timeout: 10000,
+        });
+      } catch (e) {}
+    }
+  };
+
+  const interpolate = (value, vars) => {
+    if (typeof value !== "string") return value;
+    return value.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (_m, key) =>
+      vars && vars[key] !== undefined ? String(vars[key]) : ""
+    );
+  };
+  const codeFrom = (text, digits) => {
+    const m = String(text || "").match(new RegExp(`(?:^|\\D)(\\d{${digits}})(?!\\d)`));
+    return m ? m[1] : "";
+  };
+  const findButton = (items, re) => {
+    for (const item of Array.isArray(items) ? items : []) {
+      if (!item) continue;
+      const rows = item.buttons || [];
+      for (const row of rows) {
+        for (const button of (Array.isArray(row) ? row : [row])) {
+          const label = String((button && (button.text || button.label)) || button || "").trim();
+          if (label && re.test(label)) return label;
+        }
+      }
+      if (!rows.length) {
+        const label = String((item && (item.text || item.label)) || item || "").trim();
+        if (label && re.test(label)) return label;
+      }
+    }
+    return "";
+  };
+
+  const runFlow = async (cfg, steps, opts = {}) => {
+    await ensureSession(cfg);
+    if (cfg.api === "legacy") {
+      const legacySteps = steps.map((step) => ({
+        action: step.action || (step.type === "button" ? "click" : "send"),
+        ...(step.label !== undefined ? { label: interpolate(step.label, opts.vars) } : {}),
+        ...(step.text !== undefined ? { text: interpolate(step.text, opts.vars) } : {}),
+        wait_seconds: step.wait_seconds || step.wait || 20,
+        optional: !!step.optional,
+      }));
+      const res = await request(cfg, `/api/v1/sessions/${cfg.sessionId}/flows/create-task`, {
+        method: "POST",
+        body: {
+          steps: legacySteps,
+          timeout_seconds: opts.timeout || 30,
+          twofa_key: cfg.twofa || "",
+          create_button: "Create Task",
+        },
+        timeout: 420000,
+      });
+      if (!res.ok) throw new Error(errorText(res.data, res.status));
+      const out = normalize(res.data, cfg);
+      cfg.cursor = out.next_cursor;
+      await storageSet({ [cfg.cursorKey]: cfg.cursor });
+      return out;
+    }
+
+    const results = [];
+    const captures = {};
+    let failed = null;
+    for (let index = 0; index < steps.length; index++) {
+      const step = steps[index];
+      const action = step.action || (step.type === "button" ? "click" : "send");
+      const msg = interpolate(
+        action === "click" ? (step.label || step.msg || "") : (step.text || step.msg || ""),
+        opts.vars
+      );
+      const wait = Number(step.wait_seconds || step.wait || opts.timeout || 30);
+      let out;
+      try {
+        out = step.template
+          ? await send(cfg, { template: step.template, type: action === "click" ? "button" : "text", wait })
+          : await send(cfg, { msg, type: action === "click" ? "button" : "text", wait });
+      } catch (e) {
+        if (step.optional) {
+          results.push({
+            action, label: action === "click" ? msg : undefined,
+            text: action === "send" ? msg : undefined,
+            status: "skipped", message: null, codes: [],
+          });
+          continue;
+        }
+        throw e;
+      }
+      const text = String(out.text || "");
+      const codes = text.match(/\b\d{4,8}\b/g) || [];
+      if (step.capture && codes.length) captures[step.capture] = codes[0];
+      results.push({
+        action,
+        label: action === "click" ? msg : undefined,
+        text: action === "send" ? msg : undefined,
+        status: out.status === "timeout" ? "timeout" : "done",
+        message: out.reply || null,
+        codes,
+      });
+      if (step.capture && !codes.length && !step.optional) {
+        failed = index;
+        break;
+      }
+    }
+    return {
+      ok: failed === null,
+      status: failed === null ? "completed" : "incomplete",
+      steps: results, captures, failed_step: failed,
+      messages: results.map((item) => item.message).filter(Boolean),
+      next_cursor: cfg.cursor, template: null,
+    };
+  };
+
+  const sendTemplate = async (cfg, name, wait = 20) => {
+    const all = await templateStore();
+    if (!all[name] && globalThis.BRIDGE_TEMPLATES) {
+      await installTemplates(globalThis.BRIDGE_TEMPLATES);
+    }
+    return send(cfg, { template: name, type: "text", wait });
+  };
+
+  const runTemplate = async (cfg, name, vars = {}, opts = {}) => {
+    const all = await templateStore();
+    const template = all[name];
+    if (!template) throw new Error("Bridge template not found: " + name);
+    const steps = Array.isArray(template) ? template : template.steps;
+    if (!Array.isArray(steps)) {
+      if (template && template.msg) return send(cfg, { template: name, wait: template.wait_seconds || 20 });
+      throw new Error("Bridge template has no steps: " + name);
+    }
+    return runFlow(cfg, steps, { ...opts, vars });
+  };
+
+  const click = async (cfg, label, wait = 20, optional = true) => {
+    try {
+      return await send(cfg, { msg: label, type: "button", wait });
+    } catch (e) {
+      if (optional && /button_not_found|No inline button/i.test(e.message || String(e))) {
+        return {
+          ok: true, status: "skipped", text: "", messages: [],
+          steps: [{ action: "click", label, status: "skipped" }],
+          next_cursor: cfg.cursor,
+        };
+      }
+      throw e;
+    }
+  };
+
+  const clickMatching = async (cfg, re, fallback, wait = 20, timeout = 15000) => {
+    const batch = await messages(cfg);
+    const label = findButton(batch.messages, re) || fallback;
+    return click(cfg, label, wait, true);
+  };
+
+  const cancel = async (cfg, timeout = 8000) => {
+    return send(cfg, { msg: "❌ Cancel", type: "text", wait: timeout / 1000 }).catch(() => null);
+  };
+
+  globalThis.Bridge = {
+    DEFAULT_URL, DEFAULT_KEY, DEFAULT_TWOFA, TEMPLATE_KEY, API_KEY,
+    config, ensureSession, send, sendTemplate, messages, poll, stop, stopAll, resetAll, setTarget, click, clickMatching, cancel,
+    runFlow, runTemplate, installTemplates, registerTemplates, templateStore,
+    interpolate, codeFrom, findButton, rateSeconds, busy, errorText, sleep,
+  };
+})();
+
+/**
+ * Extension-owned bridge templates.
+ *
+ * Edit this file to add/change flow steps. The Render backend never needs a
+ * deploy for these changes: it only stores the single-message templates and
+ * forwards each step.
+ */
+(() => {
+  const steps = (...items) => items;
+  const click = (label, wait = 10, optional = true) => ({
+    action: "click", label, wait_seconds: wait, optional,
+  });
+  const send = (text, wait = 30, extra = {}) => ({
+    action: "send", text, wait_seconds: wait, ...extra,
+  });
+
+  globalThis.BRIDGE_TEMPLATES = {
+    "ig.nav": steps(
+      click("Tasks", 10, true),
+      click("Create Inst", 10, true),
+      click("Start", 30, true),
+    ),
+    "ig.nav.EasyIncomeX0Bot": steps(
+      click("Tasks ▸", 10, true),
+      click("Instagram Tasks >", 10, true),
+      click("Instagram 2fa (0.027 USDT)", 25, true),
+    ),
+    "ig.nav.PayGoeasy_bot": steps(
+      click("Tasks", 10, true),
+      click("Create Inst", 10, true),
+      click("Start", 30, true),
+    ),
+    "ig.nav.Taskl1_bot": steps(
+      click("📋 Tasks", 10, true),
+      click("🍪 ($0.0350)", 12, true),
+      click("🍪 Create Inst ($0.0200)", 12, true),
+      click("▶️ Start", 30, true),
+    ),
+    "ig.nav.taskazk_bot": steps(
+      click("📜 Terms of Use", 10, true),
+      click("🎯 Tasks", 10, true),
+      click("Create Inst (No 2FA) ($0.025)", 12, true),
+      click("▶️ Start task", 30, true),
+    ),
+    "ig.emailCode": steps(click("Get code", 45, true)),
+    "ig.extraEmailCode": steps(click("Get extra email code", 45, true)),
+    "ig.confirm": steps(click("✅ Account registered", 30, true)),
+
+    "fb.nav.cookies": steps(
+      click("Tasks ▸", 8, true),
+      click("Facebook Tasks", 8, true),
+      click("Anymail/Number", 8, true),
+      click("0 fnd cookies | 4.50 ৳", 25, true),
+    ),
+    "fb.nav.twofa": steps(
+      click("Tasks ▸", 8, true),
+      click("Facebook Tasks", 8, true),
+      click("Anymail/Number", 8, true),
+      click("0 fnd 2fa+cookies | 5.50 ৳", 25, true),
+    ),
+    "fb.sendUid": steps(click("Send UID", 25, false)),
+    "fb.okDone": steps(click("Ok, done", 25, true)),
+
+    "command.balance": { type: "text", msg: "💰 Balance", wait_seconds: 12 },
+    "command.cancel": { type: "text", msg: "❌ Cancel", wait_seconds: 12 },
+  };
+})();
+
+
+const chromeApi = globalThis.chrome;
+const igFetch = globalThis.fetch;
+
+const ensureBridgeTemplates = () => {
+  try {
+    return Promise.resolve(Bridge.installTemplates(globalThis.BRIDGE_TEMPLATES || {})).catch(() => {});
+  } catch (e) {
+    return Promise.resolve();
+  }
+};
+chromeApi.runtime.onInstalled.addListener(() => { ensureBridgeTemplates(); });
+chromeApi.runtime.onStartup.addListener(() => { ensureBridgeTemplates(); });
 
 const logs = [];
 const MAX_LOGS = 300;
@@ -122,18 +756,18 @@ const extractCodes = (text) => {
 };
 
 const getProviderId = async () => {
-  const r = await chrome.storage.local.get([MK.provider]);
+  const r = await chromeApi.storage.local.get([MK.provider]);
   const id = r[MK.provider];
   return MAIL_PROVIDERS[id] ? id : DEFAULT_PROVIDER;
 };
 
 const getBox = async () => {
-  const r = await chrome.storage.local.get([MK.box]);
+  const r = await chromeApi.storage.local.get([MK.box]);
   return r[MK.box] || null;
 };
 
 const saveBox = async (box) => {
-  await chrome.storage.local.set({ [MK.box]: box });
+  await chromeApi.storage.local.set({ [MK.box]: box });
   return box;
 };
 
@@ -143,7 +777,7 @@ const saveBox = async (box) => {
  * provider keeps returning the same message.
  */
 const mergeInbox = async ({ provider, email, messages, codes }) => {
-  const r = await chrome.storage.local.get([MK.inbox]);
+  const r = await chromeApi.storage.local.get([MK.inbox]);
   const prev = r[MK.inbox] || {};
   const now = Date.now();
   const prevAt = new Map((prev.codes || []).map((c) => [c.code, c.at]));
@@ -166,7 +800,7 @@ const mergeInbox = async ({ provider, email, messages, codes }) => {
     messages: (messages || []).slice(0, 12),
     updatedAt: now,
   };
-  await chrome.storage.local.set({ [MK.inbox]: state });
+  await chromeApi.storage.local.set({ [MK.inbox]: state });
   return state;
 };
 
@@ -389,42 +1023,42 @@ const istRead = async () => {
 /* ---------------- instatempmail.com (tab scraper fallback) ---------------- */
 
 const ensureMailTab = async () => {
-  const tabs = await chrome.tabs.query({ url: ["https://instatempmail.com/*"] });
+  const tabs = await chromeApi.tabs.query({ url: ["https://instatempmail.com/*"] });
   if (tabs.length) return tabs[0];
 
-  const r = await chrome.storage.local.get([MK.tab]);
+  const r = await chromeApi.storage.local.get([MK.tab]);
   if (r[MK.tab]) {
     try {
-      const t = await chrome.tabs.get(r[MK.tab]);
+      const t = await chromeApi.tabs.get(r[MK.tab]);
       if (t) return t;
     } catch (e) { /* tab is gone */ }
   }
 
-  const created = await chrome.tabs.create({
+  const created = await chromeApi.tabs.create({
     url: MAIL_PROVIDERS.instatempmail.inboxUrl,
     active: false,
   });
-  await chrome.storage.local.set({ [MK.tab]: created.id });
+  await chromeApi.storage.local.set({ [MK.tab]: created.id });
   return created;
 };
 
 const waitTabComplete = async (tabId, tries = 50) => {
   for (let i = 0; i < tries; i++) {
     try {
-      const t = await chrome.tabs.get(tabId);
+      const t = await chromeApi.tabs.get(tabId);
       if (t.status === "complete") return t;
     } catch (e) {
       return null;
     }
     await sleep(400);
   }
-  try { return await chrome.tabs.get(tabId); } catch (e) { return null; }
+  try { return await chromeApi.tabs.get(tabId); } catch (e) { return null; }
 };
 
 const sendToTab = (tabId, msg) =>
   new Promise((resolve) => {
-    chrome.tabs.sendMessage(tabId, msg, (resp) => {
-      if (chrome.runtime.lastError) resolve({ ok: false, error: chrome.runtime.lastError.message });
+    chromeApi.tabs.sendMessage(tabId, msg, (resp) => {
+      if (chromeApi.runtime.lastError) resolve({ ok: false, error: chromeApi.runtime.lastError.message });
       else resolve(resp || { ok: false, error: "no response" });
     });
   });
@@ -440,7 +1074,7 @@ const readInstaTab = async (opts = {}) => {
     const resp = await sendToTab(tab.id, { action: opts.fresh ? "mailNew" : "mailRead" });
     if (resp && resp.ok) return resp;
     try {
-      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["mail.js"] });
+      await chromeApi.scripting.executeScript({ target: { tabId: tab.id }, files: ["mail.js"] });
     } catch (e) { /* already injected or blocked */ }
     await sleep(1200);
   }
@@ -543,10 +1177,10 @@ const MAILCX = {
 };
 
 const mailcxClient = async () => {
-  const stored = await chrome.storage.local.get([MAILCX.clientKey]);
+  const stored = await chromeApi.storage.local.get([MAILCX.clientKey]);
   if (stored[MAILCX.clientKey]) return stored[MAILCX.clientKey];
   const id = (crypto.randomUUID && crypto.randomUUID()) || ("ig-" + rand(24));
-  await chrome.storage.local.set({ [MAILCX.clientKey]: id });
+  await chromeApi.storage.local.set({ [MAILCX.clientKey]: id });
   return id;
 };
 
@@ -633,7 +1267,7 @@ const readInbox = async (providerOverride = "") => {
   const provider = providerOverride || await getProviderId();
 
   if (provider === "custom") {
-    const r = await chrome.storage.local.get([MK.inbox]);
+    const r = await chromeApi.storage.local.get([MK.inbox]);
     const prev = r[MK.inbox] || {};
     return { ok: true, provider, email: prev.email || "", codes: [], messages: [], manual: true };
   }
@@ -657,7 +1291,7 @@ const readInbox = async (providerOverride = "") => {
       if (resp.email) await saveBox({ provider, email: resp.email });
       return { ok: true, ...state };
     }
-    const r = await chrome.storage.local.get([MK.inbox]);
+    const r = await chromeApi.storage.local.get([MK.inbox]);
     const prev = r[MK.inbox] || {};
     return {
       ok: true,
@@ -690,7 +1324,7 @@ const readInbox = async (providerOverride = "") => {
       : await mailTmInbox(box);
   } catch (e) {
     if (provider === "mailcx") {
-      const r = await chrome.storage.local.get([MK.inbox]);
+      const r = await chromeApi.storage.local.get([MK.inbox]);
       const prev = r[MK.inbox] || {};
       pushLog("mail.cx read failed (" + e.message + ") — keeping previous codes");
       return { ok: true, provider, stale: true, codes: prev.codes || [], messages: prev.messages || [], email: box.email };
@@ -734,7 +1368,7 @@ const createMailbox = async (provider) => {
       pushLog("instatempmail unavailable — falling back to mail.cx");
       const email = await mailcxNew();
       await saveBox({ provider: "mailcx", email });
-      await chrome.storage.local.set({
+      await chromeApi.storage.local.set({
         ig_mail_provider: "mailcx",
         [MK.inbox]: { provider: "mailcx", email, codes: [], messages: [], updatedAt: Date.now() },
       });
@@ -753,7 +1387,7 @@ const createMailbox = async (provider) => {
     const email = await tempTfNew();
     if (!email) throw new Error("temp.tf returned no address");
     await saveBox({ provider, email });
-    await chrome.storage.local.set({
+    await chromeApi.storage.local.set({
       [MK.inbox]: { provider, email, codes: [], messages: [], updatedAt: Date.now() },
     });
     return { ok: true, email, provider };
@@ -761,13 +1395,13 @@ const createMailbox = async (provider) => {
   if (provider === "mailcx") {
     const email = await mailcxNew();
     await saveBox({ provider, email });
-    await chrome.storage.local.set({
+    await chromeApi.storage.local.set({
       [MK.inbox]: { provider, email, codes: [], messages: [], updatedAt: Date.now() },
     });
     return { ok: true, email, provider };
   }
   const box = await saveBox({ provider, ...(await mailTmNew()) });
-  await chrome.storage.local.set({
+  await chromeApi.storage.local.set({
     [MK.inbox]: { provider, email: box.email, codes: [], messages: [], updatedAt: Date.now() },
   });
   return { ok: true, email: box.email, password: box.password, provider };
@@ -807,13 +1441,13 @@ const IG_BOTS = {
 };
 
 const backendBot = async () => {
-  const r = await chrome.storage.local.get([IG_BOT_KEY]).catch(() => ({}));
+  const r = await chromeApi.storage.local.get([IG_BOT_KEY]).catch(() => ({}));
   const id = String(r[IG_BOT_KEY] || IG_BOT_DEFAULT).replace(/^@/, "");
   return id === "taskazk_bot" ? "taskazk_bot" : IG_BOT_DEFAULT;
 };
 
 const backendTaskBot = async () => {
-  const r = await chrome.storage.local.get(["ig_backend_bot"]).catch(() => ({}));
+  const r = await chromeApi.storage.local.get(["ig_backend_bot"]).catch(() => ({}));
   const id = String(r.ig_backend_bot || "").replace(/^@/, "");
   if (id === "taskazk_bot" || id === "Taskl1_bot") return id;
   return await backendBot();
@@ -939,12 +1573,12 @@ const backendMessages = async (cfg, sessionId, after) => {
 };
 
 const backendSetCursor = async (value, key = "ig_backend_cursor") => {
-  try { await chrome.storage.local.set({ [key]: Number(value) || 0 }); } catch (e) {}
+  try { await chromeApi.storage.local.set({ [key]: Number(value) || 0 }); } catch (e) {}
 };
 
 const backendGetCursor = async (key = "ig_backend_cursor") => {
   try {
-    const r = await chrome.storage.local.get([key]);
+    const r = await chromeApi.storage.local.get([key]);
     return Number(r[key]) || 0;
   } catch (e) { return 0; }
 };
@@ -1074,8 +1708,8 @@ const backendProbe = async (cfg, sessionId, opts = {}) => {
   const command = opts.command || BACKEND_BALANCE_COMMAND;
   const timeout = opts.timeout || 3000;
   const pending = { ok: true, command, reply: "checking…", at: Date.now() };
-  try { await chrome.storage.local.set({ ig_backend_probe: pending }); } catch (e) {}
-  chrome.runtime.sendMessage({ action: "ig.backend.probe", probe: pending }).catch(() => {});
+  try { await chromeApi.storage.local.set({ ig_backend_probe: pending }); } catch (e) {}
+  chromeApi.runtime.sendMessage({ action: "ig.backend.probe", probe: pending }).catch(() => {});
   let result;
   try {
     let reply = await backendCommand(cfg, sessionId, command, timeout);
@@ -1088,8 +1722,8 @@ const backendProbe = async (cfg, sessionId, opts = {}) => {
     result = { ok: false, command, error: e.message || String(e), at: Date.now() };
     if (backendBusyError(e)) await backendCancelBestEffort(cfg, sessionId);
   }
-  try { await chrome.storage.local.set({ ig_backend_probe: result }); } catch (e) {}
-  chrome.runtime.sendMessage({ action: "ig.backend.probe", probe: result }).catch(() => {});
+  try { await chromeApi.storage.local.set({ ig_backend_probe: result }); } catch (e) {}
+  chromeApi.runtime.sendMessage({ action: "ig.backend.probe", probe: result }).catch(() => {});
   return result;
 };
 
@@ -1292,7 +1926,7 @@ const IG_COOKIE_ORDER = [
 ];
 
 const backendInstagramCookie = async () => {
-  const cookies = await chrome.cookies.getAll({ domain: ".instagram.com" }).catch(() => []);
+  const cookies = await chromeApi.cookies.getAll({ domain: ".instagram.com" }).catch(() => []);
   const byName = new Map();
   for (const cookie of cookies || []) {
     if (!cookie || !cookie.name || cookie.value == null) continue;
@@ -1340,7 +1974,7 @@ const backendSubmitCookie = async (cfg, sessionId, supplied, expectedBot) => {
     throw new Error("Instagram cookie has no ds_user_id");
   }
   const uid = backendCookieValue(cookie, "ds_user_id");
-  const stored = await chrome.storage.local.get(["ig_backend_cookie_seen"]).catch(() => ({}));
+  const stored = await chromeApi.storage.local.get(["ig_backend_cookie_seen"]).catch(() => ({}));
   if (stored.ig_backend_cookie_seen && String(stored.ig_backend_cookie_seen) === uid) {
     throw new Error("Instagram cookie was already submitted for this account");
   }
@@ -1372,8 +2006,8 @@ const backendSubmitCookie = async (cfg, sessionId, supplied, expectedBot) => {
     if (!clicked) throw new Error("Bot did not confirm the cookie: " + (reply || "no reply"));
   }
 
-  await chrome.storage.local.set({ ig_backend_cookie_seen: uid });
-  await chrome.storage.local.remove("ig_account_cookie").catch(() => {});
+  await chromeApi.storage.local.set({ ig_backend_cookie_seen: uid });
+  await chromeApi.storage.local.remove("ig_account_cookie").catch(() => {});
   return {
     ok: true,
     confirmed: true,
@@ -1513,12 +2147,12 @@ const BACKEND_STATE_KEYS = [
 ];
 
 const backendClearState = async () => {
-  try { await chrome.storage.local.remove(BACKEND_STATE_KEYS); } catch (e) {}
+  try { await chromeApi.storage.local.remove(BACKEND_STATE_KEYS); } catch (e) {}
 };
 
 const backendWipeTabs = async (opts = {}) => {
   try {
-    const tabs = await chrome.tabs.query({
+    const tabs = await chromeApi.tabs.query({
       url: [
         "https://www.instagram.com/*",
         "https://instagram.com/*",
@@ -1526,7 +2160,7 @@ const backendWipeTabs = async (opts = {}) => {
       ],
     });
     await Promise.all((tabs || []).map((tab) =>
-      chrome.tabs.sendMessage(tab.id, {
+      chromeApi.tabs.sendMessage(tab.id, {
         action: "backendWipe",
         keepCookies: !!opts.keepCookies,
       }).catch(() => {})
@@ -1536,7 +2170,7 @@ const backendWipeTabs = async (opts = {}) => {
 
 const backendClearSiteData = async (opts = {}) => {
   try {
-    await chrome.browsingData.remove(
+    await chromeApi.browsingData.remove(
       {
         origins: [
           "https://www.instagram.com",
@@ -1570,14 +2204,14 @@ const backendClearCookies = async () => {
     "https://accountscenter.instagram.com/",
   ]) {
     let cookies = [];
-    try { cookies = await chrome.cookies.getAll({ url }); } catch (e) { cookies = []; }
+    try { cookies = await chromeApi.cookies.getAll({ url }); } catch (e) { cookies = []; }
     for (const cookie of cookies || []) {
       const host = String(cookie.domain || "").replace(/^\./, "");
       const key = host + "|" + cookie.path + "|" + cookie.name;
       if (!host || seen.has(key)) continue;
       seen.add(key);
       try {
-        await chrome.cookies.remove({
+        await chromeApi.cookies.remove({
           url: `https://${host}${cookie.path || "/"}`,
           name: cookie.name,
         });
@@ -1597,20 +2231,20 @@ const backendStopSession = async (cfg) => {
 
 const stopInstagramTab = async () => {
   try {
-    const tabs = await chrome.tabs.query({ url: ["https://www.instagram.com/*", "https://instagram.com/*"] });
+    const tabs = await chromeApi.tabs.query({ url: ["https://www.instagram.com/*", "https://instagram.com/*"] });
     await Promise.all((tabs || []).map((tab) =>
-      chrome.tabs.sendMessage(tab.id, { action: "backendForceStop", keepCookies: true }).catch(() => {})
+      chromeApi.tabs.sendMessage(tab.id, { action: "backendForceStop", keepCookies: true }).catch(() => {})
     ));
   } catch (e) {}
 };
 
 const stopFacebookTab = async () => {
   try {
-    const tabs = await chrome.tabs.query({
+    const tabs = await chromeApi.tabs.query({
       url: ["https://www.facebook.com/*", "https://facebook.com/*", "https://m.facebook.com/*"],
     });
     await Promise.all((tabs || []).map((tab) =>
-      chrome.tabs.sendMessage(tab.id, { action: "fbStop" }).catch(() => {})
+      chromeApi.tabs.sendMessage(tab.id, { action: "fbStop" }).catch(() => {})
     ));
   } catch (e) {}
 };
@@ -1619,7 +2253,7 @@ const backendStopAllSessions = async (cfg) => {
   try {
     const reset = await Bridge.resetAll(cfg);
     if (reset.ok) {
-      await chrome.storage.local.remove([
+      await chromeApi.storage.local.remove([
         "ig_backend_session", "ig_backend_cursor", "fb_session", "fb_cursor",
       ]).catch(() => {});
       return ["all"];
@@ -1631,7 +2265,7 @@ const backendStopAllSessions = async (cfg) => {
 };
 
 const backendStopStoredSession = async ({ sessionKey, cursorKey, user, flow }) => {
-  const stored = await chrome.storage.local.get([sessionKey]).catch(() => ({}));
+  const stored = await chromeApi.storage.local.get([sessionKey]).catch(() => ({}));
   const sessionId = String(stored[sessionKey] || "");
   if (!sessionId) return null;
   const cfg = await Bridge.config({ user, flow, sessionKey, cursorKey });
@@ -1679,13 +2313,13 @@ const backendForce = async (opts = {}) => {
     at: Date.now(),
   };
   try {
-    await chrome.storage.local.set({
+    await chromeApi.storage.local.set({
       ig_backend_last: result,
       ig_backend_probe: { ok: true, command: BACKEND_FORCE_COMMANDS[0], reply, at: Date.now() },
     });
   } catch (e) {}
-  chrome.runtime.sendMessage({ action: "ig.backend.updated", state: result }).catch(() => {});
-  const tabs = await chrome.tabs.query({
+  chromeApi.runtime.sendMessage({ action: "ig.backend.updated", state: result }).catch(() => {});
+  const tabs = await chromeApi.tabs.query({
     url: [
       "https://www.instagram.com/*",
       "https://instagram.com/*",
@@ -1694,7 +2328,7 @@ const backendForce = async (opts = {}) => {
   }).catch(() => []);
   for (const tab of tabs || []) {
     if (!tab.id) continue;
-    await chrome.tabs.sendMessage(tab.id, {
+    await chromeApi.tabs.sendMessage(tab.id, {
       action: "backendForceStop",
       keepCookies: !!opts.keepCookies,
     }).catch(() => {});
@@ -1723,17 +2357,17 @@ const instagramSignupUrl = async (useMobile = false) =>
 
 const ensureInstagramTab = async (useMobile = false) => {
   const signupUrl = await instagramSignupUrl(useMobile);
-  const tabs = await chrome.tabs.query({ url: "https://www.instagram.com/*" });
+  const tabs = await chromeApi.tabs.query({ url: "https://www.instagram.com/*" });
   let tab = (tabs || []).find((item) => item.id) || null;
   if (!tab) {
-    tab = await chrome.tabs.create({ url: signupUrl, active: true });
+    tab = await chromeApi.tabs.create({ url: signupUrl, active: true });
   } else {
     // Open the signup page directly so a cleared tab cannot stop on the
     // Instagram main page.
     try {
-      tab = await chrome.tabs.update(tab.id, { url: signupUrl, active: true });
+      tab = await chromeApi.tabs.update(tab.id, { url: signupUrl, active: true });
     } catch (e) {
-      tab = await chrome.tabs.create({ url: signupUrl, active: true });
+      tab = await chromeApi.tabs.create({ url: signupUrl, active: true });
     }
   }
   if (!tab || !tab.id) throw new Error("Could not open an Instagram tab");
@@ -1741,7 +2375,7 @@ const ensureInstagramTab = async (useMobile = false) => {
     if (!igUaRules.has(tab.id)) {
       await igSetMobileUA(tab.id);
       // The first document was requested before the session rule existed.
-      try { await chrome.tabs.reload(tab.id); } catch (e) {}
+      try { await chromeApi.tabs.reload(tab.id); } catch (e) {}
       await sleep(700);
     }
     await igInjectMobileUA(tab.id);
@@ -1755,7 +2389,7 @@ const sendBackendCreate = async (tabId, account, restarts = 0, opts = {}) => {
   let last = "";
   for (let i = 0; i < 80; i++) {
     try {
-      const response = await chrome.tabs.sendMessage(tabId, {
+      const response = await chromeApi.tabs.sendMessage(tabId, {
         action: "backendCreate", account, restarts,
         mail: !!opts.mail, cookieOnly: !!opts.cookieOnly,
         useMobile: !!opts.useMobile,
@@ -1796,7 +2430,7 @@ const backendPresetOnce = async (opts = {}) => {
   const sessionId = await Bridge.ensureSession(cfg);
   await Bridge.registerTemplates(cfg);
   if (stale.length) await backendCancelBotFlow(cfg, sessionId, 5000).catch(() => {});
-  await chrome.storage.local.set({
+  await chromeApi.storage.local.set({
     ig_backend_session: sessionId,
     ig_backend_cursor: 0,
     ig_backend_assist: false,
@@ -1808,6 +2442,7 @@ const backendPresetOnce = async (opts = {}) => {
   });
   await Bridge.installTemplates(globalThis.BRIDGE_TEMPLATES || {}).catch(() => {});
 
+  await ensureBridgeTemplates();
   const nav = await Bridge.runTemplate(cfg, "ig.nav." + bot, { twofa_key: cfg.twofa });
   await backendSetCursor((nav && nav.next_cursor) || 0, cfg.cursorKey);
   const account = backendAccountFromFlow(nav) || await backendFindAccount(cfg, sessionId, 120000);
@@ -1841,7 +2476,7 @@ const backendPresetOnce = async (opts = {}) => {
     if (!emailTarget.ok) {
       throw new Error("Could not target task bot @" + bot + " for email fallback");
     }
-    await chrome.storage.local.set({ ig_mail_provider: "instatempmail" });
+    await chromeApi.storage.local.set({ ig_mail_provider: "instatempmail" });
     const existing = await getBox();
     if (!opts.newContact && restarts > 0 && existing && existing.email) {
       account.email = existing.email;
@@ -1860,7 +2495,7 @@ const backendPresetOnce = async (opts = {}) => {
     throw new Error("Bot did not send an email or mobile number");
   }
 
-  await chrome.storage.local.set({
+  await chromeApi.storage.local.set({
     ig_backend_assist: true,
     ig_backend_account: account,
     ig_backend_bot: bot,
@@ -1877,7 +2512,7 @@ const backendPresetOnce = async (opts = {}) => {
     ig_signup_pass: account.password,
     ig_signup_auto: contactMode === "email",
   });
-  await chrome.storage.local.set({
+  await chromeApi.storage.local.set({
     ig_wall_mode: "retry",
     ig_desktop_mode: contactMode === "email",
   });
@@ -1894,7 +2529,7 @@ const backendPresetOnce = async (opts = {}) => {
       twofaBot: false,
     });
   } catch (e) {
-    await chrome.storage.local.set({ ig_backend_assist: false });
+    await chromeApi.storage.local.set({ ig_backend_assist: false });
     throw e;
   }
 
@@ -1907,8 +2542,8 @@ const backendPresetOnce = async (opts = {}) => {
     status: "started",
     at: Date.now(),
   };
-  await chrome.storage.local.set({ ig_backend_last: result });
-  chrome.runtime.sendMessage({ action: "ig.backend.updated", state: result }).catch(() => {});
+  await chromeApi.storage.local.set({ ig_backend_last: result });
+  chromeApi.runtime.sendMessage({ action: "ig.backend.updated", state: result }).catch(() => {});
   return result;
 };
 const backendPreset = async (opts = {}) => {
@@ -1928,7 +2563,7 @@ const backendPreset = async (opts = {}) => {
         if (cfg.sessionId) await backendCancelBotFlow(cfg, cfg.sessionId, 5000).catch(() => {});
         await backendStopAllSessions(cfg);
         await backendStopOtherFlow("IG");
-        await chrome.storage.local.remove(["ig_backend_session", "ig_backend_cursor"]).catch(() => {});
+        await chromeApi.storage.local.remove(["ig_backend_session", "ig_backend_cursor"]).catch(() => {});
         await sleep(2000);
       } else if (!known) {
         pushLog("backend preset: unknown error — clearing session, cookies and state");
@@ -1943,7 +2578,7 @@ const backendPreset = async (opts = {}) => {
 };
 
 const backendRestart = async (reason, opts = {}) => {
-  const stored = await chrome.storage.local.get(["ig_backend_restarts"]).catch(() => ({}));
+  const stored = await chromeApi.storage.local.get(["ig_backend_restarts"]).catch(() => ({}));
   let count = Number(stored.ig_backend_restarts) || 0;
   if (count >= 20) {
     pushLog("backend restart limit reached (20) — resetting the counter");
@@ -1952,7 +2587,7 @@ const backendRestart = async (reason, opts = {}) => {
   pushLog("backend restart " + (count + 1) + "/20: " + (reason || "unknown error"));
   await backendForce(opts);
   await sleep(700);
-  await chrome.storage.local.set({ ig_backend_restarts: count + 1 });
+  await chromeApi.storage.local.set({ ig_backend_restarts: count + 1 });
   const result = await backendPreset({
     restarts: count + 1,
     keepCookies: !!opts.keepCookies,
@@ -1960,13 +2595,13 @@ const backendRestart = async (reason, opts = {}) => {
     newContact: !!opts.newContact,
   });
   // A successful restart starts a fresh account, so the next wall gets a new budget.
-  await chrome.storage.local.set({ ig_backend_restarts: 0 });
+  await chromeApi.storage.local.set({ ig_backend_restarts: 0 });
   return { ...result, restarted: true, restarts: count + 1, reason: reason || "" };
 };
 
 const backendDetachTabs = async () => {
   try {
-    const tabs = await chrome.tabs.query({
+    const tabs = await chromeApi.tabs.query({
       url: [
         "https://www.instagram.com/*",
         "https://instagram.com/*",
@@ -1974,13 +2609,13 @@ const backendDetachTabs = async () => {
       ],
     });
     await Promise.all((tabs || []).map((tab) =>
-      chrome.tabs.sendMessage(tab.id, { action: "backendDetach" }).catch(() => {})
+      chromeApi.tabs.sendMessage(tab.id, { action: "backendDetach" }).catch(() => {})
     ));
   } catch (e) {}
 };
 
 const backendNextAccount = async () => {
-  const stored = await chrome.storage.local.get(["ig_backend_loop"]).catch(() => ({}));
+  const stored = await chromeApi.storage.local.get(["ig_backend_loop"]).catch(() => ({}));
   if (stored.ig_backend_loop === false) throw new Error("Backend loop is off");
   const cfg = await backendConfig();
   if (cfg.sessionId) {
@@ -1992,7 +2627,7 @@ const backendNextAccount = async () => {
   await igClearAllMobileUA();
   await Promise.all([backendWipeTabs(), backendClearCookies(), backendClearSiteData(), backendDetachTabs()]);
   await backendClearState();
-  await chrome.storage.local.set({ ig_backend_restarts: 0 });
+  await chromeApi.storage.local.set({ ig_backend_restarts: 0 });
   await sleep(1500);
   const result = await backendPreset({ restarts: 0 });
   return { ...result, looped: true, at: Date.now() };
@@ -2004,7 +2639,7 @@ const backendStop = async () => {
   if (!cfg.sessionId) throw new Error("No backend session to stop.");
   const data = await Bridge.stop(cfg);
   await igClearAllMobileUA();
-  try { await chrome.storage.local.set({ ig_backend_assist: false }); } catch (e) {}
+  try { await chromeApi.storage.local.set({ ig_backend_assist: false }); } catch (e) {}
   return { ok: true, sessionId: cfg.sessionId, message: (data && data.message) || "stopped" };
 };
 
@@ -2039,22 +2674,22 @@ const fbConfig = async () => {
 };
 
 const fbBroadcast = (state) => {
-  chrome.runtime.sendMessage({ action: "fb.updated", state }).catch(() => {});
+  chromeApi.runtime.sendMessage({ action: "fb.updated", state }).catch(() => {});
 };
 
 const fbSaveLast = async (state) => {
-  const stored = await chrome.storage.local.get(["fb_last", "fb_account", "fb_task"]).catch(() => ({}));
+  const stored = await chromeApi.storage.local.get(["fb_last", "fb_account", "fb_task"]).catch(() => ({}));
   const prev = stored.fb_last || {};
   if (prev.completed && state.completed !== true && !state.forced) return prev;
   const taskAccount = stored.fb_account || (stored.fb_task && stored.fb_task.account) || null;
   const next = { ...prev, ...state, account: state.account || prev.account || taskAccount || undefined };
-  await chrome.storage.local.set({ fb_last: next });
+  await chromeApi.storage.local.set({ fb_last: next });
   fbBroadcast(next);
   return next;
 };
 
 const fbStoredAccount = async () => {
-  const stored = await chrome.storage.local.get(["fb_account", "fb_task"]).catch(() => ({}));
+  const stored = await chromeApi.storage.local.get(["fb_account", "fb_task"]).catch(() => ({}));
   return stored.fb_account || (stored.fb_task && stored.fb_task.account) || null;
 };
 
@@ -2114,17 +2749,17 @@ const fbRandomPassword = () =>
   "Fb" + Math.random().toString(36).slice(2, 10) + "Aa1!";
 
 const fbContactMode = async () => {
-  const stored = await chrome.storage.local.get([FB_CONTACT_KEY]).catch(() => ({}));
+  const stored = await chromeApi.storage.local.get([FB_CONTACT_KEY]).catch(() => ({}));
   return stored[FB_CONTACT_KEY] === "mail" ? "mail" : "number";
 };
 
 const fbNumberBot = async () => {
-  const stored = await chrome.storage.local.get([FB_NUMBER_BOT_KEY]).catch(() => ({}));
+  const stored = await chromeApi.storage.local.get([FB_NUMBER_BOT_KEY]).catch(() => ({}));
   return String(stored[FB_NUMBER_BOT_KEY] || FB_NUMBER_BOT).replace(/^@/, "");
 };
 
 const fbNumberLabel = async () => {
-  const stored = await chrome.storage.local.get(["fb_number_country"]).catch(() => ({}));
+  const stored = await chromeApi.storage.local.get(["fb_number_country"]).catch(() => ({}));
   return stored.fb_number_country || FB_NUMBER_COUNTRY;
 };
 
@@ -2192,7 +2827,7 @@ const backendGetInstagramNumber = async (cfg, sessionId) => {
   const numberBot = await fbNumberBot();
   const target = await Bridge.setTarget(cfg, numberBot);
   if (!target.ok) throw new Error(target.error || "Could not target the number panel bot");
-  await chrome.storage.local.set({
+  await chromeApi.storage.local.set({
     ig_backend_bot: taskBot,
     ig_backend_number_bot: numberBot,
   });
@@ -2200,9 +2835,9 @@ const backendGetInstagramNumber = async (cfg, sessionId) => {
   // Record where this number's conversation starts. Old OTP messages from a
   // previous number must never be reused as the current code.
   const baseline = await backendMessages(cfg, sessionId, 0).catch(() => null);
-  await chrome.storage.local.set({ ig_sms_cursor: (baseline && baseline.next_cursor) || 0 });
+  await chromeApi.storage.local.set({ ig_sms_cursor: (baseline && baseline.next_cursor) || 0 });
   const number = await fbGetNumber(cfg, sessionId);
-  await chrome.storage.local.set({
+  await chromeApi.storage.local.set({
     ig_backend_number: number.phone,
     ig_backend_number_country: number.country,
   });
@@ -2268,7 +2903,7 @@ const backendInstagramSmsCode = async (phone, timeout = 45000) => {
       parseCode(statusReply);
     if (direct) return direct;
 
-    const stored = await chrome.storage.local.get(["ig_sms_cursor"]).catch(() => ({}));
+    const stored = await chromeApi.storage.local.get(["ig_sms_cursor"]).catch(() => ({}));
     let after = Number(stored.ig_sms_cursor) || 0;
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
@@ -2278,13 +2913,13 @@ const backendInstagramSmsCode = async (phone, timeout = 45000) => {
       for (const message of batch.slice().reverse()) {
         const code = backendPanelSmsCode(message, phoneDigits) || parseCode(message.text);
         if (code) {
-          await chrome.storage.local.set({ ig_sms_cursor: after });
+          await chromeApi.storage.local.set({ ig_sms_cursor: after });
           return code;
         }
       }
       await sleep(1000);
     }
-    await chrome.storage.local.set({ ig_sms_cursor: after });
+    await chromeApi.storage.local.set({ ig_sms_cursor: after });
     return "";
   } finally {
     await Bridge.setTarget(cfg, taskBot).catch(() => null);
@@ -2293,7 +2928,7 @@ const backendInstagramSmsCode = async (phone, timeout = 45000) => {
 const FB_MAIL_KEY = "fb_mail_provider";
 
 const fbMailbox = async () => {
-  const stored = await chrome.storage.local.get([FB_MAIL_KEY]).catch(() => ({}));
+  const stored = await chromeApi.storage.local.get([FB_MAIL_KEY]).catch(() => ({}));
   const chosen = MAIL_PROVIDERS[stored[FB_MAIL_KEY]] && MAIL_PROVIDERS[stored[FB_MAIL_KEY]].auto
     ? stored[FB_MAIL_KEY] : "mailcx";
   const candidates = [chosen, "mailcx", "tempmail", "instatempmail"].filter(
@@ -2313,7 +2948,7 @@ const fbMailbox = async () => {
 };
 
 const ensureFacebookTab = async () => {
-  const tabs = await chrome.tabs.query({
+  const tabs = await chromeApi.tabs.query({
     url: [
       "https://www.facebook.com/*",
       "https://facebook.com/*",
@@ -2324,12 +2959,12 @@ const ensureFacebookTab = async () => {
   }).catch(() => []);
   let tab = (tabs || []).find((item) => item.id) || null;
   if (!tab) {
-    tab = await chrome.tabs.create({ url: FB_SIGNUP_URL, active: true });
+    tab = await chromeApi.tabs.create({ url: FB_SIGNUP_URL, active: true });
   } else if (!/\/reg|\/r\.php|\/ig\/login_via\/app/i.test(String(tab.url || ""))) {
     try {
-      tab = await chrome.tabs.update(tab.id, { url: FB_SIGNUP_URL, active: true });
+      tab = await chromeApi.tabs.update(tab.id, { url: FB_SIGNUP_URL, active: true });
     } catch (e) {
-      tab = await chrome.tabs.create({ url: FB_SIGNUP_URL, active: true });
+      tab = await chromeApi.tabs.create({ url: FB_SIGNUP_URL, active: true });
     }
   }
   if (!tab || !tab.id) throw new Error("Could not open a Facebook tab");
@@ -2340,7 +2975,7 @@ const sendFacebookCreate = async (tabId, account) => {
   let last = "";
   for (let i = 0; i < 80; i++) {
     try {
-      const response = await chrome.tabs.sendMessage(tabId, { action: "fbCreate", account });
+      const response = await chromeApi.tabs.sendMessage(tabId, { action: "fbCreate", account });
       if (response && response.ok) return response;
       last = (response && response.error) || "";
     } catch (e) {
@@ -2352,13 +2987,13 @@ const sendFacebookCreate = async (tabId, account) => {
 };
 
 const fbSetupTwoFa = async (account) => {
-  const tab = await chrome.tabs.create({ url: FB_TWOFA_URL, active: true });
+  const tab = await chromeApi.tabs.create({ url: FB_TWOFA_URL, active: true });
   let last = "";
   try {
     const deadline = Date.now() + 180000;
     while (Date.now() < deadline) {
       try {
-        const response = await chrome.tabs.sendMessage(tab.id, { action: "fb2faSetup", account });
+        const response = await chromeApi.tabs.sendMessage(tab.id, { action: "fb2faSetup", account });
         if (response && response.ok && response.secret) return response.secret;
         if (response && response.navigating) {
           await sleep(2500);
@@ -2371,14 +3006,14 @@ const fbSetupTwoFa = async (account) => {
       await sleep(1500);
     }
   } finally {
-    chrome.tabs.remove(tab.id).catch(() => {});
+    chromeApi.tabs.remove(tab.id).catch(() => {});
   }
   throw new Error("Facebook 2FA setup failed: " + (last || "timeout"));
 };
 
 const fbClearSiteData = async () => {
   try {
-    await chrome.browsingData.remove(
+    await chromeApi.browsingData.remove(
       { origins: ["https://www.facebook.com", "https://facebook.com", "https://m.facebook.com", "https://accountscenter.facebook.com"] },
       { cookies: true, fileSystems: true, indexedDB: true, localStorage: true, webSQL: true }
     );
@@ -2388,7 +3023,7 @@ const fbClearSiteData = async () => {
 };
 
 const fbClearState = async () => {
-  try { await chrome.storage.local.remove(FB_KEYS); } catch (e) {}
+  try { await chromeApi.storage.local.remove(FB_KEYS); } catch (e) {}
 };
 
 const fbStopSession = async (cfg) => {
@@ -2418,11 +3053,11 @@ const fbPresetOnce = async (opts = {}) => {
 
   const taskKind = opts.task === "twofa" ? "twofa" : "cookies";
   const task = FB_TASK_LABELS[taskKind];
-  await chrome.storage.local.set({ fb_task_type: taskKind });
+  await chromeApi.storage.local.set({ fb_task_type: taskKind });
   cfg.sessionId = "";
   const sessionId = await Bridge.ensureSession(cfg);
   await Bridge.registerTemplates(cfg);
-  await chrome.storage.local.set({ fb_session: sessionId, fb_cursor: 0 });
+  await chromeApi.storage.local.set({ fb_session: sessionId, fb_cursor: 0 });
   pushLog("fb preset: session " + sessionId + " (flow=FB, details=@" + FB_TARGET_BOT + ")");
   await Bridge.send(cfg, { msg: "/start", type: "text", wait: 15 }).catch((e) => {
     pushLog("fb preset: /start failed: " + (e.message || e));
@@ -2448,7 +3083,7 @@ const fbPresetOnce = async (opts = {}) => {
   if (contact === "mail") {
     const box = await fbMailbox();
     account.email = box.email;
-    await chrome.storage.local.set({
+    await chromeApi.storage.local.set({
       fb_account: account,
       fb_mail: box.email,
       fb_started_at: Date.now(),
@@ -2463,7 +3098,7 @@ const fbPresetOnce = async (opts = {}) => {
     const number = await fbGetNumber(cfg, sessionId);
     account.phone = number.phone;
     account.country = number.country;
-    await chrome.storage.local.set({
+    await chromeApi.storage.local.set({
       fb_account: account,
       fb_number: number.phone,
       fb_number_country: number.country,
@@ -2543,7 +3178,7 @@ const fbFinish = async ({ uid, cookie, account: suppliedAccount, twofaSecret }) 
   if (!cookie) throw new Error("Facebook cookie is missing");
 
   const account = suppliedAccount || await fbStoredAccount();
-  const storedTask = await chrome.storage.local.get(["fb_task_type"]).catch(() => ({}));
+  const storedTask = await chromeApi.storage.local.get(["fb_task_type"]).catch(() => ({}));
   const task = storedTask.fb_task_type === "twofa" ? "twofa" : "cookies";
   let secret = String(twofaSecret || "");
 
@@ -2556,7 +3191,7 @@ const fbFinish = async ({ uid, cookie, account: suppliedAccount, twofaSecret }) 
       status: "setting up 2fa", uid, account, at: Date.now(),
     });
     if (!secret) secret = await fbSetupTwoFa(account);
-    await chrome.storage.local.set({ fb_2fa_secret: secret });
+    await chromeApi.storage.local.set({ fb_2fa_secret: secret });
   }
 
   await fbSaveLast({
@@ -2675,14 +3310,14 @@ const facebookCookies = async () => {
     for (const name of FB_COOKIE_NAMES) {
       if (seen.has(name)) continue;
       try {
-        const cookie = await chrome.cookies.get({ url, name });
+        const cookie = await chromeApi.cookies.get({ url, name });
         if (cookie && cookie.value) seen.set(name, cookie.value);
       } catch (e) {}
     }
   }
   for (const details of urls.map((url) => ({ url }))) {
     let cookies = [];
-    try { cookies = await chrome.cookies.getAll(details); } catch (e) { cookies = []; }
+    try { cookies = await chromeApi.cookies.getAll(details); } catch (e) { cookies = []; }
     for (const cookie of cookies || []) {
       if (!cookie || !cookie.name || seen.has(cookie.name)) continue;
       seen.set(cookie.name, cookie.value);
@@ -2716,9 +3351,9 @@ const igUaRules = new Map();
 let igUaRuleId = 9200;
 
 const igInjectMobileUA = async (tabId) => {
-  if (!tabId || !chrome.scripting) return;
+  if (!tabId || !chromeApi.scripting) return;
   try {
-    await chrome.scripting.executeScript({
+    await chromeApi.scripting.executeScript({
       target: { tabId },
       world: "MAIN",
       func: (ua) => {
@@ -2731,12 +3366,12 @@ const igInjectMobileUA = async (tabId) => {
 };
 
 const igSetMobileUA = async (tabId) => {
-  if (!chrome.declarativeNetRequest || !tabId || igUaRules.has(tabId)) return;
+  if (!chromeApi.declarativeNetRequest || !tabId || igUaRules.has(tabId)) return;
   const ruleId = igUaRuleId++;
   igUaRules.set(tabId, ruleId);
   await igInjectMobileUA(tabId);
   try {
-    await chrome.declarativeNetRequest.updateSessionRules({
+    await chromeApi.declarativeNetRequest.updateSessionRules({
       removeRuleIds: [ruleId],
       addRules: [{
         id: ruleId,
@@ -2758,12 +3393,12 @@ const igSetMobileUA = async (tabId) => {
 
 const igClearMobileUA = async (tabId) => {
   const ruleId = igUaRules.get(tabId);
-  if (!ruleId || !chrome.declarativeNetRequest) return;
+  if (!ruleId || !chromeApi.declarativeNetRequest) return;
   igUaRules.delete(tabId);
-  try { await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ruleId] }); } catch (e) {}
-  if (tabId && IG_DESKTOP_UA && chrome.scripting) {
+  try { await chromeApi.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ruleId] }); } catch (e) {}
+  if (tabId && IG_DESKTOP_UA && chromeApi.scripting) {
     try {
-      await chrome.scripting.executeScript({
+      await chromeApi.scripting.executeScript({
         target: { tabId }, world: "MAIN",
         func: (ua) => {
           try { Object.defineProperty(Navigator.prototype, "userAgent", { get: () => ua, configurable: true }); } catch (e) {}
@@ -2825,8 +3460,8 @@ const fbFarmSnapshot = () => {
 const fbFarmPublish = async () => {
   const state = fbFarmSnapshot();
   if (!state) return;
-  await chrome.storage.local.set({ [FB_FARM_KEY]: state }).catch(() => {});
-  chrome.runtime.sendMessage({ action: "fb.farm.updated", state }).catch(() => {});
+  await chromeApi.storage.local.set({ [FB_FARM_KEY]: state }).catch(() => {});
+  chromeApi.runtime.sendMessage({ action: "fb.farm.updated", state }).catch(() => {});
 };
 
 const fbFarmLog = async (message) => {
@@ -2844,11 +3479,11 @@ const fbFarmSetWindow = async (index, patch) => {
 };
 
 const fbFarmSetMobileUA = async (tabId) => {
-  if (!chrome.declarativeNetRequest || !tabId) return;
+  if (!chromeApi.declarativeNetRequest || !tabId) return;
   const ruleId = fbFarmRuleId++;
   fbFarmRules.set(tabId, ruleId);
   try {
-    await chrome.declarativeNetRequest.updateSessionRules({
+    await chromeApi.declarativeNetRequest.updateSessionRules({
       removeRuleIds: [ruleId],
       addRules: [{
         id: ruleId,
@@ -2868,10 +3503,10 @@ const fbFarmSetMobileUA = async (tabId) => {
 
 const fbFarmClearMobileUA = async (tabId) => {
   const ruleId = fbFarmRules.get(tabId);
-  if (!ruleId || !chrome.declarativeNetRequest) return;
+  if (!ruleId || !chromeApi.declarativeNetRequest) return;
   fbFarmRules.delete(tabId);
   try {
-    await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ruleId] });
+    await chromeApi.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ruleId] });
   } catch (e) {}
 };
 
@@ -2879,8 +3514,8 @@ const fbFarmCloseWindows = async (windows) => {
   for (const window of windows || []) {
     await fbFarmClearMobileUA(window.tabId);
     try {
-      if (window.windowId) await chrome.windows.remove(window.windowId);
-      else if (window.tabId) await chrome.tabs.remove(window.tabId);
+      if (window.windowId) await chromeApi.windows.remove(window.windowId);
+      else if (window.tabId) await chromeApi.tabs.remove(window.tabId);
     } catch (e) {}
   }
 };
@@ -2891,7 +3526,7 @@ const fbFarmOpenWindows = async () => {
     let tab = null;
     let windowId = null;
     try {
-      const created = await chrome.windows.create({
+      const created = await chromeApi.windows.create({
         url: "about:blank",
         type: "popup",
         width: 480,
@@ -2902,12 +3537,12 @@ const fbFarmOpenWindows = async () => {
       tab = created && created.tabs && created.tabs[0];
     } catch (e) {}
     if (!tab || !tab.id) {
-      tab = await chrome.tabs.create({ url: "about:blank", active: index === 0 });
+      tab = await chromeApi.tabs.create({ url: "about:blank", active: index === 0 });
       windowId = null;
     }
     if (!tab || !tab.id) throw new Error("Could not open Facebook window " + (index + 1));
     await fbFarmSetMobileUA(tab.id);
-    await chrome.tabs.update(tab.id, { url: FB_FARM_SIGNUP_URL });
+    await chromeApi.tabs.update(tab.id, { url: FB_FARM_SIGNUP_URL });
     windows.push({ index, tabId: tab.id, windowId, stage: "opening", message: "Opening signup" });
   }
   return windows;
@@ -2917,7 +3552,7 @@ const fbFarmSendTab = async (tabId, payload, attempts = 80) => {
   let last = "";
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     try {
-      const response = await chrome.tabs.sendMessage(tabId, payload);
+      const response = await chromeApi.tabs.sendMessage(tabId, payload);
       if (response) return response;
     } catch (e) {
       last = e.message || String(e);
@@ -3030,7 +3665,7 @@ const fbFarmGetNumbers = async (cfg, sessionId) => {
   }
   if (!countries.length) throw new Error("The number bot did not show a country menu");
 
-  const preferred = String((await chrome.storage.local.get(["fb_farm_country"]).catch(() => ({}))).fb_farm_country || "random");
+  const preferred = String((await chromeApi.storage.local.get(["fb_farm_country"]).catch(() => ({}))).fb_farm_country || "random");
   const ranked = countries.slice().sort((a, b) => fbFarmCountryScore(b) - fbFarmCountryScore(a));
   const preferredMatches = preferred === "random"
     ? []
@@ -3220,7 +3855,7 @@ const fbFarmRun = async (token) => {
     cfg.sessionId = "";
     const sessionId = await Bridge.ensureSession(cfg);
     await Bridge.registerTemplates(cfg);
-    await chrome.storage.local.set({ fb_session: sessionId, fb_cursor: 0 });
+    await chromeApi.storage.local.set({ fb_session: sessionId, fb_cursor: 0 });
     const numberBot = await fbNumberBot();
     await Bridge.setTarget(cfg, numberBot).catch(() => null);
     await Bridge.installTemplates(globalThis.BRIDGE_TEMPLATES || {}).catch(() => {});
@@ -3374,14 +4009,14 @@ const fbFarmStop = async () => {
   return { ok: true, stopped: true, state: fbFarmSnapshot() };
 };
 
-chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+chromeApi.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.action) return false;
 
   /* ---------------- logging ---------------- */
 
   if (msg.action === "log") {
     pushLog(msg.msg);
-    chrome.runtime.sendMessage({ action: "log", msg: msg.msg }).catch(() => {});
+    chromeApi.runtime.sendMessage({ action: "log", msg: msg.msg }).catch(() => {});
     sendResponse({ ok: true });
     return true;
   }
@@ -3412,15 +4047,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           backendWipeTabs(), backendClearCookies(), backendClearSiteData(), backendDetachTabs(),
         ]);
         await backendClearState();
-        await chrome.storage.local.set({ ig_backend_restarts: 0 });
+        await chromeApi.storage.local.set({ ig_backend_restarts: 0 });
         const result = await backendPreset();
-        await chrome.storage.local.set({ ig_backend_last: result });
-        chrome.runtime.sendMessage({ action: "ig.backend.updated", state: result }).catch(() => {});
+        await chromeApi.storage.local.set({ ig_backend_last: result });
+        chromeApi.runtime.sendMessage({ action: "ig.backend.updated", state: result }).catch(() => {});
         sendResponse(result);
       } catch (e) {
         const result = { ok: false, error: e.message || String(e), at: Date.now() };
-        await chrome.storage.local.set({ ig_backend_last: result });
-        chrome.runtime.sendMessage({ action: "ig.backend.updated", state: result }).catch(() => {});
+        await chromeApi.storage.local.set({ ig_backend_last: result });
+        chromeApi.runtime.sendMessage({ action: "ig.backend.updated", state: result }).catch(() => {});
         sendResponse(result);
       }
     })();
@@ -3431,13 +4066,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     (async () => {
       try {
         const result = await backendNextAccount();
-        await chrome.storage.local.set({ ig_backend_last: result });
-        chrome.runtime.sendMessage({ action: "ig.backend.updated", state: result }).catch(() => {});
+        await chromeApi.storage.local.set({ ig_backend_last: result });
+        chromeApi.runtime.sendMessage({ action: "ig.backend.updated", state: result }).catch(() => {});
         sendResponse(result);
       } catch (e) {
         const result = { ok: false, error: e.message || String(e), at: Date.now() };
-        await chrome.storage.local.set({ ig_backend_last: result });
-        chrome.runtime.sendMessage({ action: "ig.backend.updated", state: result }).catch(() => {});
+        await chromeApi.storage.local.set({ ig_backend_last: result });
+        chromeApi.runtime.sendMessage({ action: "ig.backend.updated", state: result }).catch(() => {});
         sendResponse(result);
       }
     })();
@@ -3596,13 +4231,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (!cfg.sessionId) throw new Error("No backend session");
         const reply = await backendCommand(cfg, cfg.sessionId, command, 12000);
         const result = { ok: true, command, reply: reply || "", at: Date.now() };
-        await chrome.storage.local.set({ ig_backend_probe: result });
-        chrome.runtime.sendMessage({ action: "ig.backend.probe", probe: result }).catch(() => {});
+        await chromeApi.storage.local.set({ ig_backend_probe: result });
+        chromeApi.runtime.sendMessage({ action: "ig.backend.probe", probe: result }).catch(() => {});
         sendResponse(result);
       } catch (e) {
         const result = { ok: false, command, error: e.message || String(e), at: Date.now() };
-        try { await chrome.storage.local.set({ ig_backend_probe: result }); } catch (err) {}
-        chrome.runtime.sendMessage({ action: "ig.backend.probe", probe: result }).catch(() => {});
+        try { await chromeApi.storage.local.set({ ig_backend_probe: result }); } catch (err) {}
+        chromeApi.runtime.sendMessage({ action: "ig.backend.probe", probe: result }).catch(() => {});
         sendResponse(result);
       }
     })();
@@ -3655,7 +4290,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   /* ---------------- cookies ---------------- */
 
   if (msg.action === "ig.getCookies") {
-    chrome.cookies
+    chromeApi.cookies
       .getAll({ domain: ".instagram.com" })
       .then((cookies) => sendResponse({ ok: true, cookies }))
       .catch((e) => sendResponse({ ok: false, error: e.message }));
@@ -3687,7 +4322,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       try {
         const provider = await getProviderId();
         const box = await getBox();
-        const r = await chrome.storage.local.get([MK.inbox]);
+        const r = await chromeApi.storage.local.get([MK.inbox]);
         sendResponse({
           ok: true,
           provider,
@@ -3706,7 +4341,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     (async () => {
       try {
         const id = MAIL_PROVIDERS[msg.provider] ? msg.provider : DEFAULT_PROVIDER;
-        await chrome.storage.local.set({ [MK.provider]: id });
+        await chromeApi.storage.local.set({ [MK.provider]: id });
         sendResponse({ ok: true, provider: id, auto: MAIL_PROVIDERS[id].auto });
       } catch (e) {
         sendResponse({ ok: false, error: e.message });
@@ -3764,7 +4399,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === "fb.mail.read") {
     (async () => {
       try {
-        const stored = await chrome.storage.local.get([FB_MAIL_KEY]).catch(() => ({}));
+        const stored = await chromeApi.storage.local.get([FB_MAIL_KEY]).catch(() => ({}));
         const provider = MAIL_PROVIDERS[stored[FB_MAIL_KEY]] && MAIL_PROVIDERS[stored[FB_MAIL_KEY]].auto
           ? stored[FB_MAIL_KEY] : "mailcx";
         sendResponse(await readInbox(provider));
@@ -3779,7 +4414,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     (async () => {
       try {
         const cfg = await fbConfig();
-        const stored = await chrome.storage.local.get(["fb_session", "fb_account"]).catch(() => ({}));
+        const stored = await chromeApi.storage.local.get(["fb_session", "fb_account"]).catch(() => ({}));
         cfg.sessionId = cfg.sessionId || stored.fb_session || "";
         if (!cfg.sessionId) throw new Error("No Facebook backend session");
         if (!stored.fb_account || !stored.fb_account.phone) throw new Error("No Facebook phone number");
@@ -3804,7 +4439,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === "fb.mail.warm") {
     (async () => {
       try {
-        const stored = await chrome.storage.local.get([FB_MAIL_KEY]).catch(() => ({}));
+        const stored = await chromeApi.storage.local.get([FB_MAIL_KEY]).catch(() => ({}));
         const provider = MAIL_PROVIDERS[stored[FB_MAIL_KEY]] && MAIL_PROVIDERS[stored[FB_MAIL_KEY]].auto
           ? stored[FB_MAIL_KEY] : "mailcx";
         if (provider === "instatempmail") {
@@ -3837,14 +4472,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const provider = await getProviderId();
         if (provider === "instatempmail") {
           const tab = await ensureMailTab();
-          await chrome.tabs.update(tab.id, { active: true });
+          await chromeApi.tabs.update(tab.id, { active: true });
           sendResponse({ ok: true });
           return;
         }
         const urls = { tempmail: "https://temp.tf/", mailtm: "https://mail.tm/", mailcx: "https://mail.cx/", custom: "" };
         const url = urls[provider];
         if (!url) { sendResponse({ ok: false, error: "nothing to open" }); return; }
-        await chrome.tabs.create({ url });
+        await chromeApi.tabs.create({ url });
         sendResponse({ ok: true });
       } catch (e) {
         sendResponse({ ok: false, error: e.message });
@@ -3865,7 +4500,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           codes: msg.codes || [],
         });
         if (msg.email) await saveBox({ provider, email: msg.email });
-        chrome.runtime.sendMessage({ action: "ig.mail.updated", state }).catch(() => {});
+        chromeApi.runtime.sendMessage({ action: "ig.mail.updated", state }).catch(() => {});
         sendResponse({ ok: true, state });
       } catch (e) {
         sendResponse({ ok: false, error: e.message });
@@ -3899,7 +4534,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     try {
       const url =
         "data:application/json;charset=utf-8," + encodeURIComponent(msg.text || "{}");
-      chrome.downloads
+      chromeApi.downloads
         .download({ url, filename: msg.filename || "account.json", saveAs: false })
         .then((id) => sendResponse({ ok: true, id }))
         .catch((e) => sendResponse({ ok: false, error: e.message }));
@@ -3920,7 +4555,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const size = msg.desktop
       ? { width: 1440, height: 950 }
       : { width: 480, height: 900 };
-    chrome.windows.update(windowId, { ...size, state: "normal", focused: true })
+    chromeApi.windows.update(windowId, { ...size, state: "normal", focused: true })
       .then((win) => sendResponse({ ok: true, width: win.width, height: win.height }))
       .catch((e) => sendResponse({ ok: false, error: e.message }));
     return true;
@@ -3930,8 +4565,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.action === "ig.openPopup") {
     try {
-      if (chrome.action && chrome.action.openPopup) {
-        chrome.action
+      if (chromeApi.action && chromeApi.action.openPopup) {
+        chromeApi.action
           .openPopup()
           .then(() => sendResponse({ ok: true }))
           .catch((e) => sendResponse({ ok: false, error: e.message }));
@@ -4024,7 +4659,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     (async () => {
       if (/waiting for code|submitting|done|cancelled|error/i.test(String(msg.status || ""))) {
             }
-      const r = await chrome.storage.local.get(["fb_last"]).catch(() => ({}));
+      const r = await chromeApi.storage.local.get(["fb_last"]).catch(() => ({}));
       const prev = r.fb_last || {};
       if (prev.completed || prev.forced) { sendResponse({ ok: true, ignored: true }); return; }
       const account = prev.account || await fbStoredAccount();
@@ -4046,10 +4681,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === "fb.created") {
     (async () => {
       try {
-              await chrome.storage.local.set({ fb_uid: msg.uid || "", fb_cookie: msg.cookie || "" });
+              await chromeApi.storage.local.set({ fb_uid: msg.uid || "", fb_cookie: msg.cookie || "" });
         sendResponse(await fbFinish({ uid: msg.uid, cookie: msg.cookie, account: msg.account }));
       } catch (e) {
-        const stored = await chrome.storage.local.get(["fb_account"]).catch(() => ({}));
+        const stored = await chromeApi.storage.local.get(["fb_account"]).catch(() => ({}));
         if (stored.fb_account && stored.fb_account.phone) {
           const result = await fbSaveLast({
             ok: true, completed: true, status: "completed",
@@ -4075,14 +4710,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return false;
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => {
-  chrome.storage.local.get([MK.tab]).then((r) => {
-    if (r[MK.tab] === tabId) chrome.storage.local.remove([MK.tab]);
+chromeApi.tabs.onRemoved.addListener((tabId) => {
+  chromeApi.storage.local.get([MK.tab]).then((r) => {
+    if (r[MK.tab] === tabId) chromeApi.storage.local.remove([MK.tab]);
   }).catch(() => {});
 });
 
-chrome.action.onClicked.addListener((tab) => {
+chromeApi.action.onClicked.addListener((tab) => {
   if (!tab || !tab.id) return;
-  chrome.tabs.sendMessage(tab.id, { action: "status" }).catch(() => {});
+  chromeApi.tabs.sendMessage(tab.id, { action: "status" }).catch(() => {});
 });
 
