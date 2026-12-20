@@ -221,24 +221,30 @@ class FacebookOTPFarm:
         else:
             await self._next(page)
 
+        mobile_selector = 'input[aria-label="Mobile number"], input[aria-label="Mobile Number"], input[placeholder="Mobile number"], input[name="phone"], input[type="tel"]'
         if await self._wait_role(page, r'^i agree$', 15000):
-            await self._click(page, r"^i agree$")
+            for _ in range(2):
+                await self._click(page, r"^i agree$")
+                if await self._wait(page, mobile_selector, 12000):
+                    break
+                await page.wait_for_timeout(3000)
         else:
             await self._next(page)
 
         if await self._wait_role(page, r"^send code via sms$", 18000):
-            try:
-                await page.get_by_text(re.compile(r"^send code via sms$", re.I)).first.click(timeout=8000)
-            except Exception:
-                await self._click(page, r"^send code via sms$", role="radio")
-            await page.wait_for_timeout(1500)
-            await self._click(page, r"^continue$")
-            await page.wait_for_timeout(1500)
-        else:
+            for _ in range(2):
+                try:
+                    await page.get_by_text(re.compile(r"^send code via sms$", re.I)).first.click(timeout=8000)
+                except Exception:
+                    await self._click(page, r"^send code via sms$", role="radio")
+                await page.wait_for_timeout(1500)
+                await self._click(page, r"^continue$")
+                if await self._wait(page, 'input[aria-label="Confirmation code"], input[placeholder="Confirmation code"]', 20000):
+                    return
+                await page.wait_for_timeout(3000)
             return
 
-        if not await self._wait(page, 'input[aria-label="Confirmation code"], input[placeholder="Confirmation code"]', 40000):
-            return
+        await self._wait(page, 'input[aria-label="Confirmation code"], input[placeholder="Confirmation code"]', 10000)
 
     async def resend(self, page) -> None:
         if await self._click(page, r"didn.t receive"):
