@@ -575,14 +575,14 @@ def _message_phones(messages: list[dict]) -> list[str]:
         text = str(message.get("text") or "")
         for match in re.finditer(r"\+?\d[\d\s()-]{6,20}", text):
             digits = re.sub(r"\D", "", match.group(0))
-            if 7 <= len(digits) <= 15:
+            if 10 <= len(digits) <= 15:
                 phone = "+" + digits
                 if phone not in phones:
                     phones.append(phone)
         for label in _message_buttons([message]):
             for match in re.finditer(r"\+?\d[\d\s()-]{6,20}", label):
                 digits = re.sub(r"\D", "", match.group(0))
-                if 7 <= len(digits) <= 15:
+                if 10 <= len(digits) <= 15:
                     phone = "+" + digits
                     if phone not in phones:
                         phones.append(phone)
