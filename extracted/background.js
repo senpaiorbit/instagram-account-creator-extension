@@ -2413,8 +2413,8 @@ const FB_FARM_MOBILE_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/
 let fbFarmRuleId = 9100;
 const fbFarmRules = new Map();
 const FB_FARM_WINDOWS = 3;
-const FB_FARM_OTP_MS = 90000;
-const FB_FARM_RESEND_MS = 10000;
+const FB_FARM_OTP_MS = 240000;
+const FB_FARM_RESEND_MS = 30000;
 const FB_FARM_KEY = "fb_farm_last";
 const FB_FARM_FIRST = [
   "Alex", "Mia", "Noah", "Sofia", "Liam", "Emma", "Ethan", "Ava",
@@ -2594,6 +2594,16 @@ const fbFarmPhoneFromLabel = (label) => {
   return digits.length >= 7 ? "+" + digits : "";
 };
 
+const fbFarmCountryStock = (label) => {
+  const match = String(label || "").match(/\((\d+)\)/);
+  return match ? Number(match[1]) : 0;
+};
+
+const fbFarmCountryScore = (label) => {
+  const safe = /^(United|Germany|Italy)\b/i.test(String(label || "")) ? 1000000 : 0;
+  return safe + fbFarmCountryStock(label);
+};
+
 const fbFarmPhonesFromMessages = (messages) => {
   const phones = [];
   for (const label of fbFarmButtons(messages)) {
@@ -2653,9 +2663,17 @@ const fbFarmGetNumbers = async (cfg, sessionId) => {
   if (!countries.length) throw new Error("The number bot did not show a country menu");
 
   const preferred = String((await chrome.storage.local.get(["fb_farm_country"]).catch(() => ({}))).fb_farm_country || "random");
-  const country = preferred === "random"
-    ? fbFarmPick(countries)
-    : countries.find((label) => label.toLowerCase().includes(preferred.toLowerCase())) || fbFarmPick(countries);
+  const ranked = countries.slice().sort((a, b) => fbFarmCountryScore(b) - fbFarmCountryScore(a));
+  const preferredMatches = preferred === "random"
+    ? []
+    : countries.filter((label) => label.toLowerCase().includes(preferred.toLowerCase()));
+  let country = preferredMatches.slice().sort((a, b) => fbFarmCountryScore(b) - fbFarmCountryScore(a))[0] || ranked[0];
+  if (!country || fbFarmCountryStock(country) < FB_FARM_WINDOWS) {
+    const best = ranked.find((label) => fbFarmCountryStock(label) >= FB_FARM_WINDOWS);
+    if (best) country = best;
+  }
+  if (!country) throw new Error("The number bot did not show a country with stock");
+  await fbFarmLog("Country " + country + " · stock " + fbFarmCountryStock(country));
 
   await Bridge.click(cfg, country, 12, true);
   const numberScan = await backendScanSession(
@@ -2676,12 +2694,12 @@ const fbFarmGetNumbers = async (cfg, sessionId) => {
   if (numbers.length < FB_FARM_WINDOWS) {
     const last = await backendMessages(cfg, sessionId, 0).catch(() => ({ messages: [] }));
     const fallbackPhones = fbFarmPhonesFromMessages(last.messages || []);
-    if (fallbackPhones.length >= FB_FARM_WINDOWS) numbers = fallbackPhones.slice(0, FB_FARM_WINDOWS);
+    if (fallbackPhones.length) numbers = fallbackPhones.slice(0, FB_FARM_WINDOWS);
   }
-  if (numbers.length < FB_FARM_WINDOWS) throw new Error("The number bot did not send three numbers");
+  if (!numbers.length) throw new Error("The number bot did not send a number");
   return {
     country,
-    numbers,
+    numbers: numbers.slice(0, FB_FARM_WINDOWS),
     statusText: status.text,
     otpCount: status.otpCount,
   };
@@ -2775,8 +2793,19 @@ const fbFarmNewBatch = async (cfg, sessionId, state, reason) => {
   await fbFarmLog("Assigned " + state.numbers.length + " numbers from " + batch.country +
     " · STATUS says " + state.otpCount + " OTP(s)");
 
+  let usable = 0;
   for (let index = 0; index < state.windows.length; index += 1) {
     const phone = state.numbers[index];
+    if (!phone) {
+      state.windows[index] = {
+        ...state.windows[index],
+        phone: "",
+        stage: "error",
+        message: "No number assigned",
+      };
+      await fbFarmPublish();
+      continue;
+    }
     state.windows[index] = {
       ...state.windows[index],
       phone,
@@ -2788,18 +2817,27 @@ const fbFarmNewBatch = async (cfg, sessionId, state, reason) => {
       action: "fbFarmPhone", index, phone, country: batch.country,
     }, 4).catch(() => null);
     if (!result || !result.ok) {
-      throw new Error("Window " + (index + 1) + " number failed: " +
-        ((result && result.error) || "no answer"));
+      const error = (result && (result.error || result.stage)) || "no answer";
+      state.windows[index] = {
+        ...state.windows[index],
+        stage: "error",
+        message: "Number failed: " + error,
+      };
+      await fbFarmLog("Window " + (index + 1) + " failed: " + error);
+      await fbFarmPublish();
+      continue;
     }
+    usable += 1;
     state.windows[index].stage = result.stage || "waiting_otp";
     state.windows[index].message = "Waiting for OTP";
     await fbFarmPublish();
   }
+  if (!usable) throw new Error("No window reached the confirmation-code page");
   state.startedAt = Date.now();
   state.deadline = state.startedAt + FB_FARM_OTP_MS;
   state.status = "running";
-  state.message = "Waiting for the first OTP · resend every 10 seconds";
-  await fbFarmLog("All three windows submitted their numbers; STATUS checked");
+  state.message = "Waiting for the first OTP · resend every 30 seconds";
+  await fbFarmLog(usable + " of " + state.windows.length + " windows are waiting for OTP");
   return true;
 };
 
@@ -2817,14 +2855,24 @@ const fbFarmRun = async (token) => {
     await chrome.storage.local.set({ fb_session: sessionId, fb_cursor: 0 });
     const numberBot = await fbNumberBot();
     await Bridge.setTarget(cfg, numberBot).catch(() => null);
-    await Bridge.send(cfg, { msg: "/start", type: "text", wait: 15 }).catch(() => null);
     await Bridge.installTemplates(globalThis.BRIDGE_TEMPLATES || {}).catch(() => {});
     if (token !== fbFarmToken || !state.active) return;
 
     state.windows = await fbFarmOpenWindows();
     state.status = "starting";
     await fbFarmPublish();
-    await fbFarmNewBatch(cfg, sessionId, state, "initial");
+    let started = false;
+    for (let attempt = 0; attempt < 3 && !started; attempt += 1) {
+      try {
+        await fbFarmNewBatch(cfg, sessionId, state, attempt ? "retry" : "initial");
+        started = true;
+      } catch (error) {
+        state.status = "retrying";
+        await fbFarmLog("Batch start retry: " + (error.message || error));
+        await sleep(5000);
+      }
+    }
+    if (!started) throw new Error("Could not start a batch after three tries");
     state.status = "running";
     await fbFarmPublish();
 
@@ -2833,8 +2881,22 @@ const fbFarmRun = async (token) => {
     while (token === fbFarmToken && state.active) {
       if (Date.now() >= state.deadline) {
         try {
-          state.message = "No OTP in 90 seconds · requesting new numbers";
-          await fbFarmNewBatch(cfg, sessionId, state, "no OTP in 90 seconds");
+          const waiting = state.windows.some((window) =>
+            window.stage === "waiting_otp" || window.stage === "filling"
+          );
+          if (waiting) {
+            const status = await fbFarmStatus(cfg, sessionId).catch(() => null);
+            if (status && status.otpCount > 0) {
+              state.deadline = Date.now() + 60000;
+              state.message = "OTP pending · waiting another 60 seconds";
+              await fbFarmLog("STATUS shows " + status.otpCount + " OTP(s); keeping this batch");
+              continue;
+            }
+          }
+          state.message = waiting
+            ? "No OTP in 4 minutes · requesting new numbers"
+            : "No window reached the code page · requesting new numbers";
+          await fbFarmNewBatch(cfg, sessionId, state, state.message);
         } catch (error) {
           state.status = "retrying";
           await fbFarmLog("Batch retry: " + (error.message || error));
