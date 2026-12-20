@@ -58,6 +58,7 @@ class FacebookOTPFarm:
         otp: Callable[[set], Awaitable[dict | None]],
         notify: Callable[[str], Awaitable[None]],
         *,
+        screenshot: Callable[[bytes, str], Awaitable[None]] | None = None,
         windows: int = 3,
         otp_timeout: int = 240,
         resend_every: int = 30,
@@ -68,6 +69,7 @@ class FacebookOTPFarm:
         self.status = status
         self.otp = otp
         self.notify = notify
+        self.screenshot = screenshot
         self.windows = windows
         self.otp_timeout = otp_timeout
         self.resend_every = resend_every
@@ -242,6 +244,25 @@ class FacebookOTPFarm:
             await self._wait_role(page, r'^resend code to sms$', 5000)
             await self._click(page, r"^resend code to sms$")
 
+    async def _shot(self, page, caption: str) -> None:
+        if not self.screenshot:
+            return
+        try:
+            image = await page.screenshot(type="png", timeout=15000)
+            await self.screenshot(image, caption[:1000])
+        except Exception:
+            pass
+
+    async def _describe(self, page) -> str:
+        try:
+            body = (await self._body(page))[:320].replace("\n", " / ")
+            code_page = await page.locator(
+                'input[aria-label="Confirmation code"], input[placeholder="Confirmation code"]'
+            ).count()
+            return f"code_page={bool(code_page)} | {page.url[:260]} | {body}"
+        except Exception as exc:
+            return f"page closed or unreadable: {exc}"
+
     async def _debug_pages(self, pages) -> list[dict]:
         out = []
         for page in pages or []:
@@ -302,6 +323,8 @@ class FacebookOTPFarm:
                     f"{self.last['code_pages']} of {self.windows} windows are on the SMS code page. "
                     "Waiting for the first OTP…"
                 )
+                for index, page in enumerate(pages):
+                    await self._shot(page, f"Batch {self.batch} · window {index + 1}\n" + await self._describe(page))
 
                 deadline = time.monotonic() + self.otp_timeout
                 last_resend = 0.0
@@ -333,7 +356,9 @@ class FacebookOTPFarm:
                             await self.notify("STATUS check failed: " + str(exc))
                     await asyncio.sleep(1.5)
                 else:
-                    await self.notify("No OTP in 90 seconds. Resetting all three windows for new numbers.")
+                    await self.notify(
+                        f"No OTP in {self.otp_timeout} seconds. Resetting all three windows for new numbers."
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -343,6 +368,8 @@ class FacebookOTPFarm:
                 except Exception:
                     pass
                 await self.notify(f"OTP batch {self.batch} failed: {exc}")
+                for index, page in enumerate(pages):
+                    await self._shot(page, f"Batch {self.batch} · error · window {index + 1}\n" + await self._describe(page))
             finally:
                 if context is not None:
                     try:

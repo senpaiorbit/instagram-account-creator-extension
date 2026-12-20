@@ -1007,7 +1007,15 @@ async def otp_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         except Exception:
             pass
 
-    otp_worker = FacebookOTPFarm(browser, otp_numbers, otp_status, otp_poll, notify)
+    async def shot(image: bytes, caption: str) -> None:
+        try:
+            await context.bot.send_photo(chat_id=chat_id, photo=image, caption=caption[:1024])
+        except Exception:
+            pass
+
+    otp_worker = FacebookOTPFarm(
+        browser, otp_numbers, otp_status, otp_poll, notify, screenshot=shot
+    )
     otp_task = asyncio.create_task(otp_worker.run())
     await update.message.reply_text(
         "Facebook OTP farm started.\n"
@@ -1245,7 +1253,15 @@ async def run_webhook(application: Application) -> None:
             except Exception:
                 pass
 
-        otp_worker = FacebookOTPFarm(browser, otp_numbers, otp_status, otp_poll, notify)
+        async def shot(image: bytes, caption: str) -> None:
+            try:
+                await application.bot.send_photo(chat_id=chat_id, photo=image, caption=caption[:1024])
+            except Exception:
+                pass
+
+        otp_worker = FacebookOTPFarm(
+            browser, otp_numbers, otp_status, otp_poll, notify, screenshot=shot
+        )
         otp_task = asyncio.create_task(otp_worker.run())
         return web.json_response({"ok": True, "started": True})
 
