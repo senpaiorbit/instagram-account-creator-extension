@@ -214,6 +214,14 @@ class FacebookOTPFarm:
                 item["url"] = page.url
                 item["title"] = await page.title()
                 item["body"] = (await page.locator("body").inner_text())[:800]
+                item["inputs"] = await page.eval_on_selector_all(
+                    "input",
+                    "els => els.map(e => ({name:e.name,type:e.type,placeholder:e.placeholder,aria:e.getAttribute('aria-label'),id:e.id}))",
+                )
+                item["buttons"] = await page.eval_on_selector_all(
+                    "button,[role=button]",
+                    "els => els.map(e => ({tag:e.tagName,text:(e.innerText||'').trim().slice(0,80),aria:e.getAttribute('aria-label')}))",
+                )
             except Exception as exc:
                 item["error"] = str(exc)
             out.append(item)
