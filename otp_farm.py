@@ -133,8 +133,14 @@ class FacebookOTPFarm:
     async def _wait_role(self, page, pattern: str, timeout: int = 15000) -> bool:
         deadline = time.monotonic() + timeout / 1000
         while time.monotonic() < deadline:
+            for role in ("button", "radio"):
+                try:
+                    if await page.get_by_role(role, name=re.compile(pattern, re.I)).count():
+                        return True
+                except Exception:
+                    pass
             try:
-                if await page.get_by_role("button", name=re.compile(pattern, re.I)).count():
+                if await page.get_by_text(re.compile(pattern, re.I), exact=False).count():
                     return True
             except Exception:
                 pass
@@ -216,9 +222,8 @@ class FacebookOTPFarm:
         else:
             await self._next(page)
 
-        sms = page.locator('[role="radio"][aria-label="Send code via SMS"]')
-        if await self._wait(page, '[role="radio"][aria-label="Send code via SMS"]', 18000):
-            await sms.first.click(timeout=8000)
+        if await self._wait_role(page, r"^send code via sms$", 18000):
+            await self._click(page, r"^send code via sms$", role="radio")
             await self._click(page, r"^continue$")
         else:
             await self._reject(page)
