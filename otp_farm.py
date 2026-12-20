@@ -205,9 +205,12 @@ class FacebookOTPFarm:
     async def submit(self, page, phone: str, data: dict) -> None:
         await self._fill(page, 'input[aria-label="Mobile number"], input[aria-label="Mobile Number"], input[placeholder="Mobile number"], input[name="phone"], input[type="tel"]', phone)
         await self._next(page)
+        if REJECT_RE.search(await self._body(page)):
+            return
 
         if not await self._wait(page, 'input[type="password"]'):
-            await self._reject(page)
+            if REJECT_RE.search(await self._body(page)):
+                return
             raise RuntimeError("Password page did not appear")
         await page.locator('input[type="password"]').first.fill(data["password"])
         await self._next(page)
@@ -226,7 +229,8 @@ class FacebookOTPFarm:
             await self._click(page, r"^send code via sms$", role="radio")
             await self._click(page, r"^continue$")
         else:
-            await self._reject(page)
+            if REJECT_RE.search(await self._body(page)):
+                return
             body = (await self._body(page))[:500].replace("\n", " / ")
             raise RuntimeError(f"SMS confirmation page did not appear | {page.url} | {body}")
 
