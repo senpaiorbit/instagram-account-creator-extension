@@ -227,7 +227,8 @@ class FacebookOTPFarm:
             await self._click(page, r"^continue$")
         else:
             await self._reject(page)
-            raise RuntimeError("SMS confirmation page did not appear")
+            body = (await self._body(page))[:500].replace("\n", " / ")
+            raise RuntimeError(f"SMS confirmation page did not appear | {page.url} | {body}")
 
         if not await self._wait(page, 'input[aria-label="Confirmation code"], input[placeholder="Confirmation code"]', 18000):
             await self._reject(page)
