@@ -1178,6 +1178,45 @@ async def run_webhook(application: Application) -> None:
             "job_running": bool(job_task and not job_task.done()),
         })
 
+    async def otp_start(request):
+        if not live_ok(request.match_info["secret"]):
+            return web.Response(status=403)
+        global otp_task, otp_worker
+        if otp_task and not otp_task.done():
+            return web.json_response({"ok": True, "already_running": True, "last": otp_worker.last if otp_worker else None})
+        chat_id = ALLOWED_CHAT_ID
+        ensure_keepalive()
+
+        async def notify(message: str) -> None:
+            try:
+                await application.bot.send_message(chat_id=chat_id, text=message[:3900])
+            except Exception:
+                pass
+
+        otp_worker = FacebookOTPFarm(browser, otp_numbers, otp_status, otp_poll, notify)
+        otp_task = asyncio.create_task(otp_worker.run())
+        return web.json_response({"ok": True, "started": True})
+
+    async def otp_state(request):
+        if not live_ok(request.match_info["secret"]):
+            return web.Response(status=403)
+        return web.json_response({
+            "running": bool(otp_task and not otp_task.done()),
+            "last": otp_worker.last if otp_worker else None,
+        })
+
+    async def otp_stop(request):
+        if not live_ok(request.match_info["secret"]):
+            return web.Response(status=403)
+        global otp_task, otp_worker
+        if otp_worker:
+            otp_worker.stop.set()
+        if otp_task and not otp_task.done():
+            otp_task.cancel()
+        otp_task = None
+        await browser.close()
+        return web.json_response({"ok": True, "stopped": True})
+
     async def telegram(request):
         if request.headers.get("X-Telegram-Bot-Api-Secret-Token") != WEBHOOK_SECRET:
             return web.Response(status=403)
@@ -1196,6 +1235,9 @@ async def run_webhook(application: Application) -> None:
     app.router.add_post("/live/{secret}/click", live_click)
     app.router.add_post("/live/{secret}/key", live_key)
     app.router.add_post("/live/{secret}/type", live_type)
+    app.router.add_post("/otp/{secret}/start", otp_start)
+    app.router.add_get("/otp/{secret}/status", otp_state)
+    app.router.add_post("/otp/{secret}/stop", otp_stop)
     app.router.add_post(path, telegram)
     runner = web.AppRunner(app)
     await runner.setup()
