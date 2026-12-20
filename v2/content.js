@@ -43,6 +43,9 @@
     task: "cookies",
     sendCookie: false,
     twofaBot: false,
+    preflightPhone: false,
+    preflightEmail: "",
+    preflightDone: false,
   };
 
   const K = {
@@ -1546,6 +1549,7 @@
     code: "",
     codeTried: false,
     autoEmail: false,
+    preflightEmail: false,
     attempts: 0,
     maxAttempts: 5,
     agreed: false,
@@ -1986,6 +1990,13 @@
    * user when the service is "custom" (auto-fill is off there on purpose).
    */
   const waitForSignupCode = async (email, auto) => {
+    if (CREATE.preflightEmail) {
+      UI && UI.codeStatus && UI.codeStatus("Waiting for the email preflight code in " + Mail.label + "…");
+      const code = await Mail.waitForCode({ since: 0, timeout: CODE_WAIT_MS });
+      if (code) return code;
+      log("email preflight did not receive a code — moving to the bot number");
+      return "";
+    }
     if (CREATE.useMobile) {
       log("requesting a mobile code");
       await resendCode();
@@ -2211,6 +2222,10 @@
    * start the wizard again. Gives up after `maxAttempts` (5 by default).
    */
   const retryCreateWithNewMail = async (reason, opts = {}) => {
+    if (CREATE.preflightEmail) {
+      log("email preflight ended (" + reason + ") — keeping cookies for the phone pass");
+      return "preflight";
+    }
     CREATE.walls = (CREATE.walls || 0) + 1;
     await persistCreate({ walls: CREATE.walls });
 
@@ -2541,6 +2556,10 @@
           continue;
         }
         if (codeRejected()) {
+          if (CREATE.preflightEmail) {
+            log("email preflight code rejected — moving to the bot number with the same cookies");
+            return "preflight";
+          }
           if (CREATE.codeRestarting) return "navigating";
           CREATE.codeRestarting = true;
           CREATE.codeRejectSince = 0;
@@ -2586,6 +2605,10 @@
 
         if (["you're all set", "you’re all set", "welcome to instagram"]
           .some((k) => low.includes(k)) || isPostSignupOnboarding()) {
+          if (CREATE.preflightEmail) {
+            log("email preflight reached the post-signup page — switching to the bot number");
+            return "preflight";
+          }
           log("account created");
           return true;
         }
@@ -2623,6 +2646,10 @@
         const codeInput = findCodeInput();
         if (codeInput) {
           if (CREATE.codeTried && !(CREATE.code && CREATE.code.length >= 4)) {
+            if (CREATE.preflightEmail) {
+              log("email preflight already submitted a code — moving to the bot number");
+              return "preflight";
+            }
             if (await waitForPage(codeRejected, 8000, 250)) {
               log("confirmation code was rejected — restarting from the start");
               UI && UI.status("❌ Confirmation code rejected — restarting from the start…", "err");
@@ -2646,7 +2673,14 @@
           const code = CREATE.code && CREATE.code.length >= 4
             ? CREATE.code
             : await waitForSignupCode(signupValue(), CREATE.autoEmail);
-          if (!code) { log("no confirmation code supplied"); return false; }
+          if (!code) {
+            if (CREATE.preflightEmail) {
+              log("email preflight got no code — moving to the bot number with the same cookies");
+              return "preflight";
+            }
+            log("no confirmation code supplied");
+            return false;
+          }
           CREATE.code = "";
           CREATE.codeTried = true;
           await persistCreate({ codeTried: true });
@@ -2659,6 +2693,10 @@
             (await clickText("Submit", 3000, { exact: true }));
           if (!submitted) pressEnter(codeInput);
           await sleep(1500);
+          if (CREATE.preflightEmail) {
+            log("email preflight code submitted — moving to the bot number with the same cookies");
+            return "preflight";
+          }
           if (await waitForPage(codeRejected, 8000, 250)) {
             log("confirmation code was rejected after Next — restarting from the start");
             UI && UI.status("❌ Confirmation code rejected — restarting from the start…", "err");
@@ -2822,11 +2860,111 @@
     }
   };
 
+  /**
+   * Email preflight is a deliberate warm-up: fill the email form, submit the
+   * email OTP, then return to the phone form on the same cookie jar. The bot
+   * number is only used after that first pass.
+   */
+  const switchToPhoneAfterEmail = async (reason) => {
+    CREATE.preflightEmail = false;
+    BACKEND.preflightDone = true;
+    CREATE.useMobile = true;
+    CREATE.code = "";
+    CREATE.codeTried = false;
+    CREATE.metaSubmitted = false;
+    CREATE.metaSubmittedAt = 0;
+    CREATE.errorSince = 0;
+    CREATE.codeRejectSince = 0;
+    CREATE.otpSince = 0;
+    CREATE.otpRestarting = false;
+    CREATE.codeRestarting = false;
+    CREATE.pageRestarting = false;
+    CREATE.humanRestarting = false;
+    CREATE.wallRestarting = false;
+    CREATE.agreed = false;
+    CREATE.postSignup = false;
+    CREATE.autoEmail = false;
+
+    await persistCreate({
+      active: true,
+      running: true,
+      useMobile: true,
+      preflightEmail: false,
+      codeTried: false,
+      metaSubmitted: false,
+      agreed: false,
+      postSignup: false,
+      autoEmail: false,
+      email: CREATE.email,
+      mobile: CREATE.mobile,
+    });
+    try {
+      await chrome.storage.local.set({
+        ig_signup_use_mobile: true,
+        ig_signup_auto: false,
+        ig_backend_assist: true,
+        ig_backend_mail: false,
+        ig_backend_preflight_done: true,
+      });
+    } catch (e) {}
+
+    log("email preflight finished (" + reason + ") — keeping cookies and using the bot number " + CREATE.mobile);
+    UI && UI.status("↩️ Email step done — keeping cookies and continuing with the bot number…", "warn");
+    if (!/\/accounts\/signup\/phone(\/|$|\?)/.test(location.pathname)) {
+      location.href = signupUrl();
+    } else {
+      location.reload();
+    }
+    return "navigating";
+  };
+
   const runCreateAccountInner = async () => {
     if (CREATE.desktopMode) await setWindowMode(true);
     const prev = await getCreateState();
     if (prev && prev.finishedAt) {
       if (!(await waitCooldown(prev.finishedAt, "the next signup"))) return;
+    }
+
+    if (BACKEND.active && BACKEND.preflightPhone && !BACKEND.preflightDone && !CREATE.useMobile) {
+      CREATE.preflightEmail = true;
+      CREATE.useMobile = false;
+      CREATE.email = BACKEND.preflightEmail || CREATE.email;
+      CREATE.code = "";
+      CREATE.codeTried = false;
+      CREATE.metaSubmitted = false;
+      CREATE.metaSubmittedAt = 0;
+      CREATE.errorSince = 0;
+      CREATE.codeRejectSince = 0;
+      CREATE.agreed = false;
+      CREATE.postSignup = false;
+      await persistCreate({
+        active: true,
+        running: true,
+        useMobile: false,
+        preflightEmail: true,
+        codeTried: false,
+        metaSubmitted: false,
+        agreed: false,
+        postSignup: false,
+        autoEmail: true,
+        email: CREATE.email,
+        mobile: CREATE.mobile,
+      });
+      UI && UI.status("📧 Email preflight first — keeping cookies for the bot-number pass…", "warn");
+      let pre;
+      try {
+        pre = await doCreateAccount();
+      } catch (e) {
+        log("email preflight error: " + (e.message || e));
+        pre = "preflight";
+      }
+      if (pre === "navigating" || pre === "paused") return;
+      if (pre === "stopped" || STATE.stop) {
+        await persistCreate({ active: false, running: false, preflightEmail: false, postSignup: false });
+        return;
+      }
+      await switchToPhoneAfterEmail(pre === "preflight" ? "email attempt complete" : "email attempt ended");
+      return "navigating";
     }
 
     const res = await doCreateAccount();
@@ -2947,10 +3085,16 @@
       metaSubmittedAt: 0,
       autoEmail: !!st.autoEmail ||
         (!st.useMobile && Mail.auto && (!st.email || st.email === Mail.email)),
+      preflightEmail: !!st.preflightEmail,
       attempts: st.attempts || 0,
       agreed: !!st.agreed,
       postSignup: pending,
     });
+
+    if (CREATE.preflightEmail && BACKEND.preflightPhone && !BACKEND.preflightDone && !onSignupPage()) {
+      await switchToPhoneAfterEmail("email preflight left the signup page");
+      return;
+    }
 
     if (BACKEND.cookieOnly && (pending || onAccountsCenter())) {
       log("cookie-only resume: capturing and confirming the session");
@@ -4287,6 +4431,9 @@
         BACKEND.task = "cookies";
         BACKEND.sendCookie = true;
         BACKEND.twofaBot = false;
+        BACKEND.preflightPhone = !!msg.preflightPhone;
+        BACKEND.preflightEmail = String(msg.preflightEmail || account.email || "").trim();
+        BACKEND.preflightDone = false;
         STATE.stop = false;
         CREATE.email = String(account.email || "").trim();
         CREATE.mobile = mobile;
@@ -4297,6 +4444,7 @@
         CREATE.username = String(account.username || "").trim();
         CREATE.password = String(account.password || "").trim() || randomPassword();
         CREATE.autoEmail = !!msg.mail;
+        CREATE.preflightEmail = false;
         CREATE.code = "";
         CREATE.codeTried = false;
         CREATE.metaSubmitted = false;
@@ -4328,6 +4476,9 @@
           ig_backend_cookie_only: BACKEND.task === "cookies",
           ig_backend_task: BACKEND.task,
           ig_backend_send_cookie: BACKEND.sendCookie,
+          ig_backend_preflight_phone: BACKEND.preflightPhone,
+          ig_backend_preflight_email: BACKEND.preflightEmail,
+          ig_backend_preflight_done: false,
         });
         await persistCreate({
           active: true,
@@ -4340,6 +4491,7 @@
           password: CREATE.password,
           codeTried: false,
           autoEmail: CREATE.autoEmail,
+          preflightEmail: false,
           agreed: false,
           postSignup: false,
           attempts: CREATE.attempts,
@@ -4463,6 +4615,7 @@
       const b = await chrome.storage.local.get([
         "ig_backend_assist", "ig_backend_account", "ig_backend_mail", "ig_backend_cookie_only",
         "ig_backend_task", "ig_backend_send_cookie", "ig_backend_twofa_bot",
+        "ig_backend_preflight_phone", "ig_backend_preflight_email", "ig_backend_preflight_done",
       ]);
       BACKEND.active = !!b.ig_backend_assist;
       BACKEND.account = b.ig_backend_account || null;
@@ -4471,6 +4624,9 @@
       BACKEND.task = "cookies";
       BACKEND.sendCookie = true;
       BACKEND.twofaBot = false;
+      BACKEND.preflightPhone = !!b.ig_backend_preflight_phone;
+      BACKEND.preflightEmail = String(b.ig_backend_preflight_email || "");
+      BACKEND.preflightDone = !!b.ig_backend_preflight_done;
     } catch (e) {}
     buildMenu();
     try { await loadAccountIdentity(); } catch (e) {}

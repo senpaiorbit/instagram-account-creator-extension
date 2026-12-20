@@ -2355,8 +2355,8 @@ const instagramSignupUrl = async (useMobile = false) =>
     ? "https://www.instagram.com/accounts/signup/phone/"
     : "https://www.instagram.com/accounts/signup/email/";
 
-const ensureInstagramTab = async (useMobile = false) => {
-  const signupUrl = await instagramSignupUrl(useMobile);
+const ensureInstagramTab = async (useMobile = false, emailUrl = false) => {
+  const signupUrl = await instagramSignupUrl(emailUrl ? false : useMobile);
   const tabs = await chromeApi.tabs.query({ url: "https://www.instagram.com/*" });
   let tab = (tabs || []).find((item) => item.id) || null;
   if (!tab) {
@@ -2394,6 +2394,8 @@ const sendBackendCreate = async (tabId, account, restarts = 0, opts = {}) => {
         mail: !!opts.mail, cookieOnly: !!opts.cookieOnly,
         useMobile: !!opts.useMobile,
         mobile: opts.mobile || account.mobile || "",
+        preflightPhone: !!opts.preflightPhone,
+        preflightEmail: opts.preflightEmail || "",
         task: opts.task || "",
         sendCookie: !!opts.sendCookie,
         twofaBot: !!opts.twofaBot,
@@ -2471,6 +2473,35 @@ const backendPresetOnce = async (opts = {}) => {
     }
   }
 
+  let preflightPhone = false;
+  let preflightEmail = "";
+  if (contactMode === "phone" && restarts === 0) {
+    preflightPhone = true;
+    try {
+      let box = null;
+      for (const provider of ["instatempmail", "mailcx"]) {
+        try {
+          box = await createMailbox(provider);
+          if (box && box.email) break;
+        } catch (e) {
+          pushLog("backend preset: email preflight " + provider + " failed: " + (e.message || e));
+        }
+      }
+      if (box && box.email) {
+        preflightEmail = box.email;
+        account.email = box.email;
+        await chromeApi.storage.local.set({ ig_mail_provider: box.provider || "instatempmail" });
+        pushLog("backend preset: email preflight mailbox " + preflightEmail);
+      } else {
+        preflightPhone = false;
+        pushLog("backend preset: email preflight unavailable — using the phone number directly");
+      }
+    } catch (e) {
+      preflightPhone = false;
+      pushLog("backend preset: email preflight setup failed: " + (e.message || e));
+    }
+  }
+
   if (contactMode === "email") {
     const emailTarget = await Bridge.setTarget(cfg, bot);
     if (!emailTarget.ok) {
@@ -2502,28 +2533,33 @@ const backendPresetOnce = async (opts = {}) => {
     ig_backend_task: task,
     ig_backend_send_cookie: sendCookie,
     ig_backend_twofa_bot: false,
-    ig_backend_mail: contactMode === "email",
+    ig_backend_mail: preflightPhone || contactMode === "email",
     ig_backend_cookie_only: task === "cookies",
+    ig_backend_preflight_phone: preflightPhone,
+    ig_backend_preflight_email: preflightEmail,
+    ig_backend_preflight_done: false,
     ig_signup_email: account.email || "",
     ig_signup_mobile: account.mobile || "",
-    ig_signup_use_mobile: contactMode === "phone" && !!account.mobile,
+    ig_signup_use_mobile: !preflightPhone && contactMode === "phone" && !!account.mobile,
     ig_signup_name: account.fullName,
     ig_signup_user: account.username,
     ig_signup_pass: account.password,
-    ig_signup_auto: contactMode === "email",
+    ig_signup_auto: preflightPhone || contactMode === "email",
   });
   await chromeApi.storage.local.set({
     ig_wall_mode: "retry",
-    ig_desktop_mode: contactMode === "email",
+    ig_desktop_mode: preflightPhone ? false : contactMode === "email",
   });
 
-  const tab = await ensureInstagramTab(contactMode === "phone");
+  const tab = await ensureInstagramTab(preflightPhone || contactMode === "phone", preflightPhone);
   try {
     await sendBackendCreate(tab.id, account, restarts, {
-      mail: contactMode === "email",
+      mail: preflightPhone || contactMode === "email",
       cookieOnly: task === "cookies",
-      useMobile: contactMode === "phone" && !!account.mobile,
+      useMobile: !preflightPhone && contactMode === "phone" && !!account.mobile,
       mobile: account.mobile || "",
+      preflightPhone,
+      preflightEmail,
       task,
       sendCookie,
       twofaBot: false,
