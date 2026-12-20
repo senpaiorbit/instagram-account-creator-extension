@@ -153,6 +153,10 @@ class FacebookOTPFarm:
             await date.first.fill(value)
             return
         year, month, day = (int(part) for part in value.split("-"))
+        single = page.locator('input[aria-label^="Birthday"]')
+        if await single.count():
+            await single.first.fill(f"{month:02d}/{day:02d}/{year:04d}")
+            return
         month_box = page.locator('select[aria-label="Month"], [role="combobox"][aria-label="Month"]')
         if await month_box.count():
             await month_box.first.select_option(label=calendar.month_name[month])
@@ -175,7 +179,7 @@ class FacebookOTPFarm:
         await self._fill(page, 'input[aria-label="Last name"], input[placeholder="Last name"], input[name="last_name"]', data["last"])
         await self._next(page)
 
-        if not await self._wait(page, 'input[type="date"], input[aria-label="Month"], select[aria-label="Month"]'):
+        if not await self._wait(page, 'input[aria-label^="Birthday"], input[type="date"], input[aria-label="Month"], select[aria-label="Month"]'):
             await self._reject(page)
             raise RuntimeError("Birthday page did not appear")
         await self._birthday(page, data["birthday"])
