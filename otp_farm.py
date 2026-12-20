@@ -192,12 +192,12 @@ class FacebookOTPFarm:
         await page.locator(gender_selector).first.click(timeout=8000)
         await self._next(page)
 
-        if not await self._wait(page, 'input[aria-label="Mobile number"], input[placeholder="Mobile number"], input[name="phone"]'):
+        if not await self._wait(page, 'input[aria-label="Mobile number"], input[aria-label="Mobile Number"], input[placeholder="Mobile number"], input[name="phone"], input[type="tel"]'):
             await self._reject(page)
             raise RuntimeError("Mobile number page did not appear")
 
     async def submit(self, page, phone: str, data: dict) -> None:
-        await self._fill(page, 'input[aria-label="Mobile number"], input[placeholder="Mobile number"], input[name="phone"]', phone)
+        await self._fill(page, 'input[aria-label="Mobile number"], input[aria-label="Mobile Number"], input[placeholder="Mobile number"], input[name="phone"], input[type="tel"]', phone)
         await self._next(page)
 
         if not await self._wait(page, 'input[type="password"]'):
