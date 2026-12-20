@@ -1,7 +1,7 @@
 # Instagram Account Creator — Browser Extension
 
-Creates Instagram accounts in the browser and finishes Accounts Center 2FA:
-signup → email code or mobile code → password → birthday → name → username → terms → 2FA off/on → Instagram cookie copied to the clipboard. The manual **Save JSON** button is still available.
+Creates Instagram accounts in the browser and sends the UID and cookies to the bot:
+signup → email code or mobile code → password → birthday → name → username → terms → Instagram cookie copied. The manual **Save JSON** button is still available. This build is cookie-only; 2FA and Facebook panels are disabled.
 
 A floating draggable menu works on Instagram desktop and mobile web. A 5-second
 page checker resumes after reloads and runs fallback actions when a page stops
@@ -62,7 +62,7 @@ verification-wall retry).
 
 1. Click the extension icon → **Create** tab.
 2. Set the signup email, or enter a mobile number with the country code and no `+` (example `22898671602`), then tick **Sign up with the mobile number**.
-3. Choose **Desktop mode** for a wide window during signup. It returns to the mobile-sized window after 2FA setup finishes.
+3. Choose **Desktop mode** for a wide window during signup. It returns to the mobile-sized window after signup finishes.
 4. Set the name, optional username/password, retries and wall mode.
 5. Press **Create account now** (or **➕ Create account** in the floating menu).
 
@@ -91,9 +91,8 @@ break it. It opens with one tap and stays open while its buttons are used.
 |------|--------|
 | **➕ Create account** | Run the real Instagram signup |
 | **⏹ Stop create** | Stop the current signup or cooldown |
-| **🖥️ Desktop mode** | Toggle the wide signup window; returns to mobile after 2FA |
+| **🖥️ Desktop mode** | Toggle the wide signup window; returns to mobile after signup |
 | **Mail service** | Pick the verification inbox (automatic or custom) |
-| **2FA** | Live code, **Auto setup**, **Capture**, **Save JSON**, **Copy code**, **Copy key** |
 | **📊 Status** | Create/2FA state, verification wall, email and username |
 | **⚙ Settings** | Open the popup |
 | **✕ Close menu** | Hide the panel |
@@ -150,41 +149,6 @@ terms, and the post-signup onboarding sheet.
   Facebook” or “Add a profile photo”, skips those pages and opens Accounts
   Center 2FA.
 
-## Accounts Center 2FA setup
-
-**Auto setup** opens:
-
-`https://accountscenter.instagram.com/password_and_security/two_factor/?theme=dark&entry_point=app_settings`
-
-It turns 2FA **off first** when an authenticator is already configured, then
-turns it **on again** with a fresh key:
-
-1. **Get started** / **Manage authentication**.
-2. Remove the existing authenticator (2FA off).
-3. Add a new authenticator, name the device.
-4. Read the key from the page (or click **Can't scan it?**).
-5. Copy the key in four-character groups, e.g. `EHFT AKEF F5OO 5FR2`.
-6. Enter the generated 6- or 8-digit code and confirm **Your two-factor
-   authentication has been set up**.
-7. For `@PayGoeasy_bot`, click **✅ Account registered** and wait for the report.
-   For `@Taskl1_bot` and `@taskazk_bot`, the extension sends the complete cookie
-   automatically. Then start the next account when **Loop** is on.
-
-The post-signup “Set up extra protection” wizard uses the same steps. Accounts
-Center may ask for an email code before changing 2FA. In backend mode the
-extension waits up to three minutes for **Get extra email code** and another
-three minutes for the code reply, instead of falling back to manual entry after
-a few seconds. If the code has not arrived after 10 seconds, it clicks the
-page's **Get a new code** / **Resend confirmation code** option and tries again,
-up to three times.
-
-Popup → **2FA** tab:
-
-- **Code source** — `auto`, `totp`, `email`, `manual`.
-- **Authenticator secret** — base32 or a full `otpauth://` link.
-- **Code digits** — 6 or 8.
-- **Auto setup 2FA (off → on)** — same Accounts Center wizard from the popup.
-- **Generate now**, **Copy key**, **Save 2FA**, **Download {username}.json**.
 
 ## `{username}.json`
 
@@ -243,120 +207,6 @@ It also ignores birthday/date fields when looking for the email confirmation
 code, so a mobile DOB page cannot be mistaken for the code page. If the birthday
 page does not advance, the page checker retries the whole signup from `/reg`.
 
-## Facebook OTP loop (three windows)
-
-The **Facebook → OTP loop** card is a separate, long-running flow for
-**@EARNOTPPANELBOT**. It only needs to receive the OTP; it does not create or
-submit an account for review.
-
-The extension drives the same mobile wizard shown in the panel screenshots:
-
-1. Opens **three mobile Facebook signup windows** and fills each one with a
-   generated name, password, birthday and gender.
-2. Fills **What's your name? → What's your birthday? → What's your gender?**
-   and stops on **What's your mobile number?** before asking the bot for a batch.
-3. Sends **/start**, picks a random country from the country menu, and uses the
-   three numbers assigned by that one selection — one number per window.
-4. Sends **STATUS** and reads the `📩 OTPs on these numbers` count and the
-   `☎️` number list. The status reply verifies which numbers are active for the
-   batch. It is checked again every 30 seconds while waiting.
-5. Submits each number, fills the password, chooses **Not now** on the save-login
-   page, accepts the terms, selects **Send code via SMS**, and waits on
-   **Enter the confirmation code**.
-6. Presses **I didn't receive the code**, then **Resend code to SMS** in every
-   window every **10 seconds**.
-7. The first OTP that arrives is entered in the matching window, then **all
-   three windows are reset to the mobile signup page** and a new random-country
-   batch is requested. No account is created.
-8. If no OTP arrives within **90 seconds**, all three windows are reset and a new
-   three-number batch is requested. The loop continues until **Stop**.
-
-The three farm tabs use a mobile Chrome user agent, so Facebook serves the
-mobile wizard (`Get started → name → birthday → gender → mobile → password →
-save login → terms → SMS confirmation → code`).
-
-The panel shows the batch country, countdown, each window's generated identity,
-assigned number, and live stage. **Stop** ends the backend session and closes the
-farm windows.
-
-
-## Facebook contact mode
-
-Facebook account details (first name, last name and password) always come from
-**@EasyIncomeX0Bot**, like the earlier Facebook flow. The Facebook panel has a
-**Signup contact** dropdown:
-
-- **Mobile number (default)** — choose the **Number bot** and **Number country**.
-  The bot's **GET NUMBER** menu supplies the country and number. Default country
-  is **United Kingdom +44**. The extension strips the copy icon and the trailing
-  `V3`/`V4` version marker from buttons such as `📋 +447559500675 V3`, fills the
-  country selector, and puts the clean phone number into Facebook.
-- **Email / mail service** — choose the mail service from the restored
-  **Mail service** dropdown. The extension creates a mailbox and reads the code
-  from it.
-
-No proxy is used. The Facebook page opens while the number is being fetched, so
-the signup page is ready immediately after the number arrives.
-
-The SMS code is read from the number bot automatically. The reader scans the
-whole bot session, so an OTP that arrives while the number is being selected is
-not missed. It accepts 4–8 digit codes with or without the word "code", and
-reads OTP buttons such as `🔑 04952`. The extension waits **up to 2 minutes** for
-the OTP. If it still has no code, it restarts the whole Facebook task with a
-fresh backend session and number instead of waiting forever on the code page.
-
-If Facebook opens **Confirm your mobile number**, the extension selects **Send
-code via SMS** instead of leaving the default **Send code via WhatsApp**
-selected, then presses **Continue**. This works with `role="radio"` rows,
-labels with radio inputs, buttons, and plain `div`/`span` rows. After that page
-it fills the 5-digit confirmation code and presses **Next**. The code field is
-found by name, placeholder, label or `inputmode`, and the value is written with
-input/change events; leading-zero codes and split one-digit boxes are handled.
-
-The cookie is **only** read after the code page and signup/confirmation pages
-are gone. An old `c_user` cookie from a previous session is never submitted
-while the account is still unverified.
-
-After the account is created, the extension
-switches back to **@EasyIncomeX0Bot** to send the UID, cookie and finish the
-task. The cookie is normalized before sending: every browser cookie is kept,
-duplicate `c_user` entries are removed, and `c_user=<UID>` is appended last so
-the bot always receives the UID from the created account. The extension clicks
-**Ok, done** whenever the button is present, even when the bot's cookie reply
-does not contain the words "Ok, done"; it also scans the full session for the
-final task-complete message. If that old task session has expired, the created
-account is still saved.
-
-### Instagram cookie format
-
-Cookie-only Instagram bots receive one complete `name=value; ...` header. It
-includes `datr`, `ig_did`, `mid`, `csrftoken`, `ds_user_id`, `sessionid`, `rur`,
-`wd`, and every other `.instagram.com` cookie. `sessionid` is required; the
-extension refuses to submit a cookie without it. Example shape:
-
-```text
-datr=2voja3oMhAvcsEPRVukTikK4; ig_did=054B767D-4171-4A05-8FA0-60D6B83C001A; mid=ayP62gABAAGBeDen6caNo00tXmGE; csrftoken=spo9y8WbwRhJvrGI9uxm8vnYFrMpZ0iQ; ds_user_id=25226133198; sessionid=...; rur=KND%2C25226133198%2C1798729801%3A01ff8f1d7088c7b0c5a208028073546c8e3a1f4e2d7e2fb04cdf96acdd826f7491061b5f; wd=360x624
-```
-
-Popup → **Mail**, or the **Mail service** dropdown in the floating menu:
-
-| Service | Address | Codes |
-|---------|---------|-------|
-| **Custom** (default) | your own address | auto-fill off; type the code once |
-| **Instagram Temp Mail** | `instatempmail.com` Livewire API | fetched and filled automatically |
-| **temp.tf** | Outlook inbox API | fetched and filled automatically |
-| **mail.tm** | free mailbox API | fetched and filled automatically |
-| **mail.cx** | `uqu.me` disposable inbox API | fetched and filled automatically, including 5-digit Facebook codes |
-
-The choice is stored in `ig_mail_provider`; the address and messages live in
-`ig_mail_box` / `ig_mail_inbox`. Auto-created addresses use an animal name plus
-three digits, for example `panda446@ovento.store` or `bear319@uqu.me`. A retry or
-backend restart reuses the existing mailbox instead of minting a new one. If
-Instagram Temp Mail cannot mint an animal-name address, the extension falls back
-to mail.cx instead of accepting the site's `ig...` random address. Instagram
-signup code screens with six single-digit boxes are filled one digit per box
-automatically. Automatic providers never pop the manual code menu; a missing
-code triggers an automatic restart with the same mailbox.
 
 ## Render backend preset
 

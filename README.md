@@ -1,6 +1,6 @@
 # Instagram Account Creator Extension
 
-Chrome MV3 extension that automates Instagram account creation, email verification, and Accounts Center 2FA setup.
+Chrome MV3 extension that automates Instagram account creation, email verification, and sending the UID and cookies to the bot. Cookie-only mode; 2FA and Facebook panels are disabled.
 
 ## Source
 
