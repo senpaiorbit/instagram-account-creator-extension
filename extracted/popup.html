@@ -333,14 +333,12 @@
   <div class="logo" aria-hidden="true">IG</div>
   <div class="titles">
     <h1>IG Account Creator</h1>
-    <div class="sub">create account → 2FA → save JSON</div>
+    <div class="sub">create account → cookie → save JSON</div>
   </div>
 </header>
 
 <nav class="tabs">
   <button type="button" data-tab="create" class="active">Create</button>
-  <button type="button" data-tab="facebook">Facebook</button>
-  <button type="button" data-tab="twofa">2FA</button>
   <button type="button" data-tab="mail">Mail</button>
   <button type="button" data-tab="log">Log</button>
 </nav>
@@ -375,7 +373,7 @@
       </label>
       <label class="checkline">
         <input type="checkbox" id="suDesktop" checked>
-        <span>Desktop mode — signup only; returns to mobile after 2FA</span>
+        <span>Desktop mode — signup only; returns to mobile after signup</span>
       </label>
       <div class="field">
         <label class="lbl" for="suName">Full name</label>
@@ -431,31 +429,26 @@
         <label class="lbl" for="backendKey">X-Key (built in — leave blank to use it)</label>
         <input type="password" id="backendKey" spellcheck="false" placeholder="built-in">
       </div>
-      <div class="field">
+      <div class="field" style="display:none">
         <label class="lbl" for="backendTwofa">2FA key sent to <code>/key</code></label>
         <input type="text" id="backendTwofa" spellcheck="false" placeholder="rnd_…">
       </div>
       <div class="field">
         <label class="lbl" for="backendBot">Instagram task bot</label>
         <select id="backendBot">
-          <option value="EasyIncomeX0Bot">@EasyIncomeX0Bot — 2FA only, no cookie</option>
-          <option value="Taskl1_bot">@Taskl1_bot — cookie only, no 2FA</option>
+          <option value="Taskl1_bot" selected>@Taskl1_bot — cookie only, no 2FA</option>
           <option value="taskazk_bot">@taskazk_bot — cookie only, no 2FA</option>
-          <option value="PayGoeasy_bot">@PayGoeasy_bot — email + 2FA</option>
         </select>
-        <div class="hint">Tasks without an email/number use the default phone signup and the number panel. If Instagram shows a captcha, solve it in the page; the flow waits and resumes.</div>
+        <div class="hint">Cookie-only bots. If Instagram shows a captcha, solve it in the page; the flow waits and resumes.</div>
       </div>
       <div class="field">
         <label class="lbl" for="backendTask">Task mode</label>
         <select id="backendTask">
-          <option value="auto">Auto — follow the selected bot</option>
-          <option value="twofa">2FA only — no cookie</option>
-          <option value="cookies">Cookie only — no 2FA</option>
-          <option value="twofa+cookies">2FA + full cookie</option>
+          <option value="cookies" selected>Cookie only — no 2FA</option>
         </select>
-        <div class="hint">Auto: EasyIncomeX0Bot = 2FA only; Taskl1_bot = cookie only; PayGoeasy_bot = email + 2FA.</div>
+        <div class="hint">Sends the Instagram UID and cookies to the bot. No 2FA setup.</div>
       </div>
-      <button class="btn btn-primary" id="backendRun">Run create-task preset</button>
+      <button class="btn btn-primary" id="backendRun">Run cookie-only task</button>
       <div class="btn-row">
         <button class="btn btn-ghost btn-sm" id="backendTest">Test connection</button>
         <button class="btn btn-ghost btn-sm" id="backendStop">Stop backend session</button>
@@ -469,13 +462,13 @@
         <input type="checkbox" id="backendLoop" checked> Loop: start another account after each one
       </label>
       <div class="hint" id="backendProbe">bot: —</div>
-      <div class="hint" id="backendStatus">One click gets the bot account info, starts the Instagram signup, and pulls codes from the bot.</div>
+      <div class="hint" id="backendStatus">One click gets the bot account info, starts the Instagram signup, and sends the cookie back.</div>
       <pre id="backendResult" style="display:none;margin-top:9px;padding:9px;border:1px solid var(--line);border-radius:9px;background:#0e0e10;color:var(--muted);font:10.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto"></pre>
     </div>
   </section>
 
   <!-- ============ Facebook ============ -->
-  <section data-pane="facebook">
+  <section data-pane="facebook" style="display:none">
     <div class="card farm-card">
       <div class="card-head farm-head">
         <div>
@@ -581,7 +574,7 @@
   </section>
 
   <!-- ============ 2FA ============ -->
-  <section data-pane="twofa">
+  <section data-pane="twofa" style="display:none">
     <div class="card">
       <div class="card-head">
         <h2>Auto 2FA</h2>

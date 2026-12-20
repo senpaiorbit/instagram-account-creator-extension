@@ -1,4 +1,4 @@
-/* Instagram Account Creator — tiny loader v1.53.5
+/* Instagram Account Creator — tiny loader v1.54.0
  * Paste this into the browser DevTools Console, then choose the downloaded
  * instagram_account_creator_browser.standalone.js file when prompted.
  */

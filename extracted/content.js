@@ -39,8 +39,8 @@
     account: null,
     confirmed: false,
     mail: false,
-    cookieOnly: false,
-    task: "twofa",
+    cookieOnly: true,
+    task: "cookies",
     sendCookie: false,
     twofaBot: false,
   };
@@ -1187,6 +1187,7 @@
   };
 
   const maybeResumeTwoFa = async () => {
+    if (BACKEND.cookieOnly) return;
     let st = null;
     try { st = (await chrome.storage.local.get(["ig_2fa_setup"])).ig_2fa_setup; } catch (e) {}
     if (!st || !st.active) return;
@@ -4247,10 +4248,10 @@
         BACKEND.account = account;
         BACKEND.confirmed = false;
         BACKEND.mail = !!msg.mail;
-        BACKEND.cookieOnly = !!msg.cookieOnly;
-        BACKEND.task = String(msg.task || (BACKEND.cookieOnly ? "cookies" : "twofa"));
-        BACKEND.sendCookie = !!msg.sendCookie || BACKEND.task === "cookies" || BACKEND.task === "twofa+cookies";
-        BACKEND.twofaBot = !!msg.twofaBot;
+        BACKEND.cookieOnly = true;
+        BACKEND.task = "cookies";
+        BACKEND.sendCookie = true;
+        BACKEND.twofaBot = false;
         STATE.stop = false;
         CREATE.email = String(account.email || "").trim();
         CREATE.mobile = mobile;
@@ -4431,10 +4432,10 @@
       BACKEND.active = !!b.ig_backend_assist;
       BACKEND.account = b.ig_backend_account || null;
       BACKEND.mail = !!b.ig_backend_mail;
-      BACKEND.cookieOnly = !!b.ig_backend_cookie_only;
-      BACKEND.task = b.ig_backend_task || (BACKEND.cookieOnly ? "cookies" : "twofa");
-      BACKEND.sendCookie = !!b.ig_backend_send_cookie;
-      BACKEND.twofaBot = !!b.ig_backend_twofa_bot;
+      BACKEND.cookieOnly = true;
+      BACKEND.task = "cookies";
+      BACKEND.sendCookie = true;
+      BACKEND.twofaBot = false;
     } catch (e) {}
     buildMenu();
     try { await loadAccountIdentity(); } catch (e) {}

@@ -515,8 +515,9 @@ const loadBackend = async () => {
   $("backendTwofa").value = !storedTwofa || storedTwofa === BACKEND_LEGACY_TWOFA
     ? BACKEND_DEFAULT_TWOFA
     : storedTwofa;
-  $("backendBot").value = r[K.backendBot] || "PayGoeasy_bot";
-  $("backendTask").value = r[K.backendTask] || "auto";
+  const bot = r[K.backendBot];
+  $("backendBot").value = bot === "taskazk_bot" ? "taskazk_bot" : "Taskl1_bot";
+  $("backendTask").value = "cookies";
   $("backendLoop").checked = r.ig_backend_loop !== false;
   renderBackend(r[K.backendLast] || null);
   renderProbe(r.ig_backend_probe || null);
@@ -549,7 +550,7 @@ $("backendRun").addEventListener("click", async () => {
   }
   renderBackend(result);
   btn.disabled = false;
-  btn.textContent = "Run create-task preset";
+  btn.textContent = "Run cookie-only task";
   if (result && result.ok && result.started) {
     setStatus("Preset started — account creation is running in Instagram.", "ok");
     log("Backend preset started for " + ((result.account && result.account.email) || "account"));

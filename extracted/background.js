@@ -783,7 +783,7 @@ const BACKEND_CLIENT_ID = "ig-extension";
 
 
 const IG_BOT_KEY = "ig_bot";
-const IG_BOT_DEFAULT = "PayGoeasy_bot";
+const IG_BOT_DEFAULT = "Taskl1_bot";
 const IG_TASK_KEY = "ig_task_mode";
 const IG_BOTS = {
   EasyIncomeX0Bot: {
@@ -827,15 +827,10 @@ const IG_BOTS = {
 const backendBot = async () => {
   const r = await chrome.storage.local.get([IG_BOT_KEY]).catch(() => ({}));
   const id = String(r[IG_BOT_KEY] || IG_BOT_DEFAULT).replace(/^@/, "");
-  return IG_BOTS[id] ? id : IG_BOT_DEFAULT;
+  return id === "taskazk_bot" ? "taskazk_bot" : IG_BOT_DEFAULT;
 };
 
-const backendTaskMode = async (profile) => {
-  const r = await chrome.storage.local.get([IG_TASK_KEY]).catch(() => ({}));
-  const override = String(r[IG_TASK_KEY] || "auto");
-  if (["twofa", "cookies", "twofa+cookies"].includes(override)) return override;
-  return (profile && profile.task) || "twofa";
-};
+const backendTaskMode = async () => "cookies";
 
 const backendSendCookie = (profile, task) => {
   if (task === "cookies" || task === "twofa+cookies") return true;
