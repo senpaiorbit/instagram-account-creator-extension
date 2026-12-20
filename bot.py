@@ -1271,6 +1271,7 @@ async def run_webhook(application: Application) -> None:
             return web.Response(status=403)
         return web.json_response({
             "running": bool(otp_task and not otp_task.done()),
+            "session": ext_session_id,
             "last": otp_worker.last if otp_worker else None,
         })
 
