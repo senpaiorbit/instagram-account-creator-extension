@@ -217,16 +217,16 @@
   const USED_CODES = new Set();
 
   const Mail = {
-    provider: "custom",
+    provider: "mailcx",
     box: null,
 
     async init() {
       try {
         const r = await chrome.storage.local.get(["ig_mail_provider", "ig_mail_box"]);
-        this.provider = MAIL_PROVIDERS[r.ig_mail_provider] ? r.ig_mail_provider : "custom";
+        this.provider = MAIL_PROVIDERS[r.ig_mail_provider] ? r.ig_mail_provider : "mailcx";
         this.box = r.ig_mail_box || null;
       } catch (e) {
-        this.provider = "custom";
+        this.provider = "mailcx";
       }
     },
 
@@ -3731,7 +3731,7 @@
     panel.innerHTML = `
       <div class="head">
         <span class="dot" id="dot"></span>
-        <span class="title">IG Cookie Creator 2.0 Beta 5</span>
+        <span class="title">IG Cookie Creator 2.0 Beta 6</span>
       </div>
       <button class="item" id="btn-create" type="button">
         <span class="ico">➕</span><span class="lbl">Create account</span><span class="tag" id="tag-create">NEW</span>

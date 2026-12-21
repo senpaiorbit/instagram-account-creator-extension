@@ -40,17 +40,6 @@ const log = (msg) => {
   $("logCount").textContent = String(box.children.length);
 };
 
-/* ---------------- tabs ---------------- */
-
-document.querySelectorAll("nav.tabs button").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll("nav.tabs button").forEach((b) => b.classList.toggle("active", b === btn));
-    document.querySelectorAll("section[data-pane]").forEach((pane) => {
-      pane.classList.toggle("active", pane.dataset.pane === btn.dataset.tab);
-    });
-  });
-});
-
 /* ---------------- TOTP ---------------- */
 
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -111,7 +100,7 @@ const secretParams = (raw, defaultDigits = 6) => {
 /* ---------------- mail ---------------- */
 
 let mailProviders = [];
-let mailState = { provider: "custom", auto: false, email: "", inbox: null };
+let mailState = { provider: "mailcx", auto: true, email: "", inbox: null };
 
 const providerInfo = (id) => mailProviders.find((p) => p.id === id) || { id, label: id, short: id, auto: false };
 
@@ -140,9 +129,7 @@ const renderFbMail = () => {
 const renderMail = () => {
   const sel = $("mailProvider");
   fillProviderSelect(sel);
-  fillProviderSelect($("suMailProvider"));
   if (sel) sel.value = mailState.provider;
-  if ($("suMailProvider")) $("suMailProvider").value = mailState.provider;
 
   const info = providerInfo(mailState.provider);
   const badge = $("mailBadge");
@@ -386,7 +373,6 @@ const setMailProvider = async (provider) => {
 };
 
 $("mailProvider").addEventListener("change", () => setMailProvider($("mailProvider").value));
-$("suMailProvider").addEventListener("change", () => setMailProvider($("suMailProvider").value));
 if ($("fbMailProvider")) {
   $("fbMailProvider").addEventListener("change", async () => {
     fbMailProvider = $("fbMailProvider").value || "mailcx";
@@ -517,11 +503,10 @@ const loadBackend = async () => {
     ? BACKEND_DEFAULT_TWOFA
     : storedTwofa;
   const bot = r[K.backendBot];
-  const upgraded = !r[K.backendContact];
-  $("backendBot").value = !upgraded && ["PayGoeasy_bot", "Taskl1_bot", "taskazk_bot"].includes(bot)
-    ? bot : "PayGoeasy_bot";
+  $("backendBot").value = ["Taskl1_bot", "taskazk_bot"].includes(bot) ? bot : "Taskl1_bot";
   $("backendContact").value = r[K.backendContact] === "phone" ? "phone" : "email";
-  $("backendTask").value = "auto";
+  $("backendTask").value = ["cookies", "twofa+cookies", "twofa"].includes(r[K.backendTask])
+    ? r[K.backendTask] : "cookies";
   $("backendLoop").checked = r.ig_backend_loop !== false;
   renderBackend(r[K.backendLast] || null);
   renderProbe(r.ig_backend_probe || null);
@@ -533,7 +518,7 @@ const saveBackend = async () => {
     [K.backendKey]: $("backendKey").value.trim(),
     [K.backendTwofa]: $("backendTwofa").value.trim(),
     [K.backendBot]: $("backendBot").value,
-    [K.backendTask]: "auto",
+    [K.backendTask]: $("backendTask").value,
     [K.backendContact]: $("backendContact").value === "phone" ? "phone" : "email",
   });
 };
@@ -808,12 +793,6 @@ $("fbForce").addEventListener("click", async () => {
   renderFb(result);
   setStatus(result && result.ok ? "Facebook session and site data cleared." : "Reset failed: " + ((result && result.error) || "unknown"), result && result.ok ? "warn" : "err");
 });
-
-if ($("fbMailOpen")) {
-  $("fbMailOpen").addEventListener("click", () => {
-    document.querySelector("nav.tabs button[data-tab='mail']").click();
-  });
-}
 
 /* ---------------- create account ---------------- */
 

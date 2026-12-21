@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>IG Cookie Creator 2.0 Beta 5</title>
+<title>IG Cookie Creator 2.0 Beta 6</title>
 <style>
   :root {
     --bg: #0b0b0d;
@@ -62,33 +62,11 @@
   .chip.run { color: var(--green); border-color: rgba(47,210,122,.35); background: rgba(47,210,122,.1); }
   .chip.run .dot { background: var(--green); }
 
-  /* ---------- tabs ---------- */
-  nav.tabs {
-    display: flex;
-    gap: 3px;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--line-soft);
-    background: #0e0e10;
-  }
-  nav.tabs button {
-    flex: 1;
-    padding: 7px 4px;
-    font: inherit; font-size: 11.5px; font-weight: 600;
-    color: var(--dim);
-    background: transparent;
-    border: 0; border-radius: 8px;
-    cursor: pointer;
-    transition: background .15s ease, color .15s ease;
-  }
-  nav.tabs button:hover { color: var(--muted); background: rgba(255,255,255,.04); }
-  nav.tabs button.active { color: var(--text); background: var(--card-2); }
-
-  /* ---------- panes ---------- */
+  /* ---------- single page ---------- */
   main { flex: 1; overflow-y: auto; padding: 12px; }
   main::-webkit-scrollbar { width: 8px; }
   main::-webkit-scrollbar-thumb { background: #2e2e33; border-radius: 8px; }
-  section[data-pane] { display: none; }
-  section[data-pane].active { display: block; }
+  section[data-pane] { display: block; }
 
   .card {
     background: var(--card);
@@ -329,26 +307,11 @@
 </head>
 <body>
 
-<header>
-  <div class="logo" aria-hidden="true">IG</div>
-  <div class="titles">
-    <h1>IG Cookie Creator 2.0 Beta 5</h1>
-    <div class="sub">email signup → 2FA → cookie bot</div>
-  </div>
-</header>
-
-<nav class="tabs">
-  <button type="button" data-tab="create" class="active">Create</button>
-  <button type="button" data-tab="mail">Mail</button>
-  <button type="button" data-tab="twofa">2FA</button>
-  <button type="button" data-tab="log">Log</button>
-</nav>
-
 <div id="status" class="status"></div>
 
 <main>
   <!-- ============ CREATE ============ -->
-  <section data-pane="create" class="active">
+  <section data-pane="create">
     <div class="card">
       <div class="card-head"><h2>Create account</h2></div>
       <div class="field" id="emailField">
@@ -357,11 +320,6 @@
           <input type="text" id="suEmail" placeholder="you@outlook.com">
           <button class="btn btn-ghost btn-sm" id="suGenEmail" style="flex:0 0 auto" title="Get a fresh address">New</button>
         </div>
-      </div>
-      <div class="field">
-        <label class="lbl" for="suMailProvider">Mail service</label>
-        <select id="suMailProvider"></select>
-        <div class="hint">Automatic inbox used for the Instagram signup code.</div>
       </div>
       <div class="field" id="mobileField">
         <label class="lbl" for="suMobile">Mobile number (optional)</label>
@@ -417,7 +375,7 @@
 
     <div class="card">
       <div class="card-head">
-        <h2>Render backend preset</h2>
+        <h2>Instagram task</h2>
         <span class="spacer"></span>
         <span class="badge grey" id="backendBadge">idle</span>
       </div>
@@ -434,30 +392,37 @@
         <label class="lbl" for="backendTwofa">2FA key sent to <code>/key</code></label>
         <input type="text" id="backendTwofa" spellcheck="false" placeholder="rnd_…">
       </div>
-      <div class="field">
-        <label class="lbl" for="backendBot">Instagram task bot</label>
-        <select id="backendBot">
-          <option value="PayGoeasy_bot" selected>@PayGoeasy_bot — email + 2FA</option>
-          <option value="Taskl1_bot">@Taskl1_bot — cookie only, no 2FA</option>
-          <option value="taskazk_bot">@taskazk_bot — cookie only, no 2FA</option>
-        </select>
-        <div class="hint">@PayGoeasy_bot is the default: it supplies the email and handles 2FA. Cookie bots skip 2FA.</div>
+      <div class="row">
+        <div class="field">
+          <label class="lbl" for="backendBot">Instagram task bot</label>
+          <select id="backendBot">
+            <option value="Taskl1_bot" selected>@Taskl1_bot</option>
+            <option value="taskazk_bot">@taskazk_bot</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="lbl" for="backendTask">Task type</label>
+          <select id="backendTask">
+            <option value="cookies" selected>Cookie only</option>
+            <option value="twofa+cookies">Cookie + 2FA</option>
+            <option value="twofa">2FA — no cookie</option>
+          </select>
+        </div>
       </div>
-      <div class="field">
-        <label class="lbl" for="backendContact">Signup contact</label>
-        <select id="backendContact">
-          <option value="email" selected>Email — default</option>
-          <option value="phone">Mobile number — SMS panel</option>
-        </select>
-        <div class="hint">Email is the default because phone SMS may not arrive. @PayGoeasy_bot uses the email from the bot; cookie bots create a temp mailbox.</div>
+      <div class="row">
+        <div class="field">
+          <label class="lbl" for="backendContact">Signup contact</label>
+          <select id="backendContact">
+            <option value="email" selected>Email — default</option>
+            <option value="phone">Mobile number — SMS panel</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="lbl" for="mailProvider">Mail service</label>
+          <select id="mailProvider"></select>
+        </div>
       </div>
-      <div class="field">
-        <label class="lbl" for="backendTask">Task mode</label>
-        <select id="backendTask">
-          <option value="auto" selected>Auto — PayGoeasy 2FA, cookie bots cookie-only</option>
-        </select>
-        <div class="hint">The selected bot decides: @PayGoeasy_bot runs 2FA setup and Account registered, cookie bots receive the cookie.</div>
-      </div>
+      <div class="hint">Task type controls what the bot gets: cookie only, cookie + 2FA, or 2FA without a cookie. Mail service defaults to mail.cx.</div>
       <button class="btn btn-primary" id="backendRun">Run task</button>
       <div class="btn-row">
         <button class="btn btn-ghost btn-sm" id="backendTest">Test connection</button>
@@ -631,10 +596,6 @@
         <h2>Mail service</h2>
         <span class="spacer"></span>
         <span class="badge green" id="mailBadge">auto code</span>
-      </div>
-      <div class="field">
-        <label class="lbl" for="mailProvider">Verification inbox</label>
-        <select id="mailProvider"></select>
       </div>
       <div class="addr empty" id="mailAddr">no address yet</div>
       <div class="btn-row">

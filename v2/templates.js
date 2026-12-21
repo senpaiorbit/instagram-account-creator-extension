@@ -25,11 +25,6 @@
       click("Instagram Tasks >", 10, true),
       click("Instagram 2fa (0.027 USDT)", 25, true),
     ),
-    "ig.nav.PayGoeasy_bot": steps(
-      click("Tasks", 10, true),
-      click("Create Inst", 10, true),
-      click("Start", 30, true),
-    ),
     "ig.nav.Taskl1_bot": steps(
       click("📋 Tasks", 10, true),
       click("🍪 ($0.0350)", 12, true),

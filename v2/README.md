@@ -1,21 +1,38 @@
 # IG Cookie Creator 2.0 Beta
 
-Email-first Instagram account creator for Chrome MV3.
+Single-page Instagram account creator for Chrome MV3.
 
 ## What it does
 
-1. Requests a task from `@PayGoeasy_bot`, `@Taskl1_bot`, or `@taskazk_bot`.
-2. Uses email signup by default. The **Signup contact** dropdown can switch to a mobile number from the SMS panel.
-3. `@PayGoeasy_bot` supplies the `Email` or `Email ref` in its account details. The extension uses that address and asks the bot for the signup code.
-4. `@Taskl1_bot` and `@taskazk_bot` supply no email, so the extension creates an Instagram Temp Mail address and reads the code from that inbox.
-5. After the account is created, `@PayGoeasy_bot` runs the Accounts Center 2FA setup: turn 2FA off if needed, add a fresh authenticator key, capture the key, send it to the bot for the one-time code, enter the code, and click **Account registered**.
-6. Cookie-only bots skip 2FA and receive the fresh Instagram cookie directly.
-7. Optionally starts the next account.
+1. Select a task bot: `@Taskl1_bot` or `@taskazk_bot`.
+2. Select the task type: **Cookie only**, **Cookie + 2FA**, or **2FA — no cookie**.
+3. Select the mail service. **mail.cx** is the default.
+4. Run the task. The extension gets the account details, creates the Instagram account, handles the email code, and finishes the selected task type.
+5. Optional loop starts the next account after confirmation.
 
-## Contact modes
+## Single UI
 
-- **Email — default.** Recommended because the number SMS may not arrive. PayGoeasy uses the email from the bot. Cookie bots use a temporary mailbox.
-- **Mobile number.** Uses the number panel and the SMS code. The phone path keeps the email preflight that was already in the beta.
+The popup no longer uses a header or tabs. All controls are on one scrolling page:
+
+- Create account
+- Task backend and task type
+- Mail inbox
+- 2FA
+- Live log
+
+## Task types
+
+- **Cookie only** — finish signup and send the fresh Instagram cookie.
+- **Cookie + 2FA** — finish 2FA, then send the fresh Instagram cookie.
+- **2FA — no cookie** — finish 2FA only; do not send a cookie.
+
+## Mail services
+
+The mail service dropdown uses the selected automatic provider. **mail.cx** is the default. Other options are Instagram Temp Mail, temp.tf, mail.tm, and Custom for manual codes.
+
+## 2FA
+
+The 2FA card holds the code source, authenticator secret, digits, key copy, Accounts Center shortcut, and manual setup button. In backend mode the wizard uses the bot for the extra email code and the authenticator one-time code.
 
 ## Invalid or expired confirmation code
 
@@ -25,16 +42,10 @@ When Instagram shows:
 
 the extension keeps the browser cookies and retries with email. It does not clear the cookie jar for that exact error. Other verification walls still start from a clean state.
 
-## 2FA
-
-The **2FA** tab holds the code source, authenticator secret, digits, key copy, Accounts Center shortcut, and manual setup button. In backend mode the wizard uses the bot for the extra email code and the authenticator one-time code. It never asks for a manual OTP.
-
-The `@PayGoeasy_bot` preset is the default. It sends the captured authenticator key to the bot and confirms **Account registered** when 2FA is on.
-
 ## Not included
 
-- No Facebook flow.
-- No EasyIncomeX0Bot flow.
+- No external detail bot.
+- No Facebook UI.
 - No manual OTP prompt in backend mode.
 - No browser userscripts.
 
@@ -43,10 +54,9 @@ The `@PayGoeasy_bot` preset is the default. It sends the captured authenticator 
 1. Open `chrome://extensions`.
 2. Enable Developer mode.
 3. Load unpacked and select this `v2/` folder.
-4. Open the popup. The default bot is `@PayGoeasy_bot` and the default contact is **Email**.
-5. Set the backend URL/X-Key if needed, then press **Run task**.
+4. Open the popup, choose the bot, task type, and mail service, then press **Run task**.
 
 ## Version
 
-Manifest: `2.0.0.5` (Chrome manifest versions cannot contain letters).
-UI label: `2.0 Beta 5`.
+Manifest: `2.0.0.6` (Chrome manifest versions cannot contain letters).
+UI label: `2.0 Beta 6`.

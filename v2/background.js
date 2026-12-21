@@ -594,11 +594,6 @@
       click("Instagram Tasks >", 10, true),
       click("Instagram 2fa (0.027 USDT)", 25, true),
     ),
-    "ig.nav.PayGoeasy_bot": steps(
-      click("Tasks", 10, true),
-      click("Create Inst", 10, true),
-      click("Start", 30, true),
-    ),
     "ig.nav.Taskl1_bot": steps(
       click("📋 Tasks", 10, true),
       click("🍪 ($0.0350)", 12, true),
@@ -703,7 +698,7 @@ const MAIL_PROVIDERS = {
   },
 };
 
-const DEFAULT_PROVIDER = "custom";
+const DEFAULT_PROVIDER = "mailcx";
 
 const MK = {
   provider: "ig_mail_provider",
@@ -1417,43 +1412,32 @@ const BACKEND_CLIENT_ID = "ig-extension";
 
 
 const IG_BOT_KEY = "ig_bot";
-const IG_BOT_DEFAULT = "PayGoeasy_bot";
+const IG_BOT_DEFAULT = "Taskl1_bot";
 const IG_TASK_KEY = "ig_task_mode";
 const IG_CONTACT_KEY = "ig_backend_contact";
 const IG_CONTACT_DEFAULT = "email";
+const IG_TASK_DEFAULT = "cookies";
 const IG_BOTS = {
-  PayGoeasy_bot: {
-    label: "@PayGoeasy_bot — email + 2FA",
-    task: "twofa",
-    sendCookie: false,
-    autoMail: false,
-    defaultPhone: false,
-    twofaBot: false,
-    confirm: "registered",
-  },
   Taskl1_bot: {
-    label: "@Taskl1_bot — cookie only, no 2FA",
+    label: "@Taskl1_bot",
     task: "cookies",
     sendCookie: true,
     autoMail: true,
-    defaultPhone: false,
     twofaBot: false,
     confirm: "cookie",
   },
   taskazk_bot: {
-    label: "@taskazk_bot — cookie only, no 2FA",
+    label: "@taskazk_bot",
     task: "cookies",
     sendCookie: true,
     autoMail: true,
-    defaultPhone: false,
     twofaBot: false,
     confirm: "cookie",
   },
 };
 
 const backendBot = async () => {
-  const r = await chromeApi.storage.local.get([IG_BOT_KEY, IG_CONTACT_KEY]).catch(() => ({}));
-  if (!r[IG_CONTACT_KEY]) return IG_BOT_DEFAULT;
+  const r = await chromeApi.storage.local.get([IG_BOT_KEY]).catch(() => ({}));
   const id = String(r[IG_BOT_KEY] || IG_BOT_DEFAULT).replace(/^@/, "");
   return IG_BOTS[id] ? id : IG_BOT_DEFAULT;
 };
@@ -1471,8 +1455,11 @@ const backendCookieValue = (cookie, name) => {
 };
 
 const backendTaskMode = async (profile) => {
-  const task = String((profile && profile.task) || "cookies");
-  return task === "twofa" || task === "twofa+cookies" ? task : "cookies";
+  const r = await chromeApi.storage.local.get([IG_TASK_KEY]).catch(() => ({}));
+  const stored = String(r[IG_TASK_KEY] || "").toLowerCase();
+  if (stored === "twofa" || stored === "twofa+cookies" || stored === "cookies") return stored;
+  const fallback = String((profile && profile.task) || IG_TASK_DEFAULT);
+  return fallback === "twofa" || fallback === "twofa+cookies" ? fallback : IG_TASK_DEFAULT;
 };
 
 const backendSendCookie = (profile, task) => {
@@ -2445,6 +2432,9 @@ const backendPresetOnce = async (opts = {}) => {
   const profile = IG_BOTS[bot];
   const task = await backendTaskMode(profile);
   const sendCookie = backendSendCookie(profile, task);
+  const chosenMail = await getProviderId();
+  const mailProvider = MAIL_PROVIDERS[chosenMail] && MAIL_PROVIDERS[chosenMail].auto
+    ? chosenMail : DEFAULT_PROVIDER;
   const target = await Bridge.setTarget(cfg, bot);
   if (!target.ok) {
     throw new Error("Could not target task bot @" + bot + (target.error ? ": " + target.error : ""));
@@ -2504,7 +2494,8 @@ const backendPresetOnce = async (opts = {}) => {
     preflightPhone = true;
     try {
       let box = null;
-      for (const provider of ["instatempmail", "mailcx"]) {
+      const providers = [mailProvider, "mailcx", "instatempmail"].filter((id, i, all) => id && all.indexOf(id) === i);
+      for (const provider of providers) {
         try {
           box = await createMailbox(provider);
           if (box && box.email) break;
@@ -2515,7 +2506,7 @@ const backendPresetOnce = async (opts = {}) => {
       if (box && box.email) {
         preflightEmail = box.email;
         account.email = box.email;
-        await chromeApi.storage.local.set({ ig_mail_provider: box.provider || "instatempmail" });
+        await chromeApi.storage.local.set({ ig_mail_provider: box.provider || mailProvider });
         pushLog("backend preset: email preflight mailbox " + preflightEmail);
       } else {
         preflightPhone = false;
@@ -2534,24 +2525,25 @@ const backendPresetOnce = async (opts = {}) => {
       throw new Error("Could not target task bot @" + bot + " for email contact");
     }
     if (profile.autoMail) {
-      await chromeApi.storage.local.set({ ig_mail_provider: "instatempmail" });
+      await chromeApi.storage.local.set({ ig_mail_provider: mailProvider });
       const existing = await getBox();
-      if (!opts.newContact && restarts > 0 && existing && existing.email) {
+      if (!opts.newContact && restarts > 0 && existing && existing.email &&
+          (!existing.provider || existing.provider === mailProvider)) {
         account.email = existing.email;
-        pushLog("backend preset: reusing mailbox " + account.email);
+        pushLog("backend preset: reusing mailbox " + account.email + " (" + mailProvider + ")");
       } else {
-        const box = await createMailbox("instatempmail");
+        const box = await createMailbox(mailProvider);
         account.email = box.email;
-        pushLog("backend preset: " + bot + " mailbox " + account.email);
+        pushLog("backend preset: " + mailProvider + " mailbox " + account.email);
       }
       autoMail = true;
     } else if (account.email) {
       pushLog("backend preset: using bot email " + account.email);
     } else {
-      const box = await createMailbox("instatempmail");
+      const box = await createMailbox(mailProvider);
       account.email = box.email;
       autoMail = true;
-      await chromeApi.storage.local.set({ ig_mail_provider: "instatempmail" });
+      await chromeApi.storage.local.set({ ig_mail_provider: mailProvider });
       pushLog("backend preset: fallback mailbox " + account.email);
     }
     account.mobile = "";

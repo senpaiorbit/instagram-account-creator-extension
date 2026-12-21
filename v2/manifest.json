@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "IG Cookie Creator 2.0 Beta",
-  "version": "2.0.0.5",
-  "description": "Email-first Instagram account creator. PayGoeasy email + 2FA, or cookie-only bots.",
+  "version": "2.0.0.6",
+  "description": "Single-page Instagram account creator with cookie-only, cookie+2FA, and 2FA-only task types.",
   "permissions": [
     "storage",
     "cookies",
