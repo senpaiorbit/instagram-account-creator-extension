@@ -43,6 +43,7 @@
     task: "cookies",
     sendCookie: false,
     twofaBot: false,
+    custom: false,
     preflightPhone: false,
     preflightEmail: "",
     preflightDone: false,
@@ -1084,11 +1085,13 @@
   const confirmBackendTask = async (cookie = "") => {
     if (!BACKEND.active) return false;
     UI && UI.status(
-      BACKEND.sendCookie
-        ? "Sending the full Instagram cookie to the bot…"
-        : BACKEND.task === "twofa"
-          ? "Confirming the 2FA task with the bot…"
-          : "Waiting for the bot to confirm Account registered…",
+      BACKEND.custom
+        ? "Verifying the Instagram session, then sending the cookie to your Telegram…"
+        : BACKEND.sendCookie
+          ? "Sending the full Instagram cookie to the bot…"
+          : BACKEND.task === "twofa"
+            ? "Confirming the 2FA task with the bot…"
+            : "Waiting for the bot to confirm Account registered…",
       "warn"
     );
     const confirmed = await bg("ig.backend.confirm", {
@@ -3729,7 +3732,7 @@
     panel.innerHTML = `
       <div class="head">
         <span class="dot" id="dot"></span>
-        <span class="title">IG Cookie Creator 2.0 Beta 9</span>
+        <span class="title">IG Cookie Creator 2.0 Beta 10</span>
       </div>
       <button class="item" id="btn-create" type="button">
         <span class="ico">➕</span><span class="lbl">Create account</span><span class="tag" id="tag-create">NEW</span>
@@ -4489,6 +4492,7 @@
         BACKEND.cookieOnly = BACKEND.task === "cookies";
         BACKEND.sendCookie = !!msg.sendCookie;
         BACKEND.twofaBot = !!msg.twofaBot;
+        BACKEND.custom = !!msg.custom;
         BACKEND.preflightPhone = !!msg.preflightPhone;
         BACKEND.preflightEmail = String(msg.preflightEmail || account.email || "").trim();
         BACKEND.preflightDone = false;
@@ -4536,6 +4540,7 @@
           ig_backend_task: BACKEND.task,
           ig_backend_send_cookie: BACKEND.sendCookie,
           ig_backend_twofa_bot: BACKEND.twofaBot,
+          ig_backend_custom: BACKEND.custom,
           ig_backend_preflight_phone: BACKEND.preflightPhone,
           ig_backend_preflight_email: BACKEND.preflightEmail,
           ig_backend_preflight_done: false,
@@ -4675,7 +4680,7 @@
     try {
       const b = await chrome.storage.local.get([
         "ig_backend_assist", "ig_backend_account", "ig_backend_mail", "ig_backend_cookie_only",
-        "ig_backend_task", "ig_backend_send_cookie", "ig_backend_twofa_bot",
+        "ig_backend_task", "ig_backend_send_cookie", "ig_backend_twofa_bot", "ig_backend_custom",
         "ig_backend_preflight_phone", "ig_backend_preflight_email", "ig_backend_preflight_done",
       ]);
       BACKEND.active = !!b.ig_backend_assist;
@@ -4685,6 +4690,7 @@
       BACKEND.cookieOnly = BACKEND.task === "cookies";
       BACKEND.sendCookie = !!b.ig_backend_send_cookie;
       BACKEND.twofaBot = !!b.ig_backend_twofa_bot;
+      BACKEND.custom = !!b.ig_backend_custom;
       BACKEND.preflightPhone = !!b.ig_backend_preflight_phone;
       BACKEND.preflightEmail = String(b.ig_backend_preflight_email || "");
       BACKEND.preflightDone = !!b.ig_backend_preflight_done;

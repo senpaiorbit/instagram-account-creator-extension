@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>IG Cookie Creator 2.0 Beta 9</title>
+<title>IG Cookie Creator 2.0 Beta 10</title>
 <style>
   :root {
     --bg: #0b0b0d;
@@ -398,7 +398,9 @@
           <select id="backendBot">
             <option value="Taskl1_bot" selected>@Taskl1_bot</option>
             <option value="taskazk_bot">@taskazk_bot</option>
+            <option value="PayGoeasy_bot">@PayGoeasy_bot — email + 2FA</option>
             <option value="EasyIncomeX0Bot">@EasyIncomeX0Bot — 2FA only, no cookie</option>
+            <option value="custom_bot">Custom bot — cookie only</option>
           </select>
         </div>
         <div class="field">
@@ -431,7 +433,7 @@
           <select id="mailProvider"></select>
         </div>
       </div>
-      <div class="hint">Task type controls what the bot gets: cookie only, cookie + 2FA, or 2FA without a cookie. Mail service defaults to mail.cx.</div>
+      <div class="hint">Task type controls what the bot gets: cookie only, cookie + 2FA, or 2FA without a cookie. Mail service defaults to mail.cx. The custom bot uses the random Indian name API and sends the verified cookie only to Telegram <b>7183111659</b>.</div>
       <button class="btn btn-primary" id="backendRun">Run task</button>
       <div class="btn-row">
         <button class="btn btn-ghost btn-sm" id="backendTest">Test connection</button>

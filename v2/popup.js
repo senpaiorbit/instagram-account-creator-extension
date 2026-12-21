@@ -507,7 +507,7 @@ const loadBackend = async () => {
     ? BACKEND_DEFAULT_TWOFA
     : storedTwofa;
   const bot = r[K.backendBot];
-  $("backendBot").value = ["Taskl1_bot", "taskazk_bot", "EasyIncomeX0Bot"].includes(bot) ? bot : "Taskl1_bot";
+  $("backendBot").value = ["Taskl1_bot", "taskazk_bot", "PayGoeasy_bot", "EasyIncomeX0Bot", "custom_bot"].includes(bot) ? bot : "Taskl1_bot";
   $("backendContact").value = r[K.backendContact] === "phone" ? "phone" : "email";
   $("backendUA").value = r[K.backendUA] === "desktop" ? "desktop" : "iphone";
   $("backendTask").value = ["cookies", "twofa+cookies", "twofa"].includes(r[K.backendTask])
@@ -518,7 +518,11 @@ const loadBackend = async () => {
   renderProbe(r.ig_backend_probe || null);
 };
 
-const BOT_LOCKED_TASKS = { EasyIncomeX0Bot: "twofa" };
+const BOT_LOCKED_TASKS = {
+  PayGoeasy_bot: "twofa",
+  EasyIncomeX0Bot: "twofa",
+  custom_bot: "cookies",
+};
 
 const renderBotTask = () => {
   const locked = BOT_LOCKED_TASKS[$("backendBot").value];

@@ -54,7 +54,9 @@ If Instagram rejects a code, the retry keeps the existing browser cookies and ro
 
 - `@Taskl1_bot` — cookie only.
 - `@taskazk_bot` — cookie only, no 2FA.
+- `@PayGoeasy_bot` — **email + 2FA**. The bot supplies the email, then the extension sets up 2FA and clicks **✅ Account registered**.
 - `@EasyIncomeX0Bot` — **2FA only, no cookie**. Selecting it locks the task type to `2FA — no cookie` and uses the email/Duck mailbox for signup.
+- **Custom bot** — cookie only. It fetches a random Indian name from `random-indian-name-generator.vercel.app`, creates a username as `firstname + lastname + 2 digits`, creates the account with the selected mailbox, verifies the Instagram session, and sends only the verified cookie to Telegram user `7183111659` using the built-in custom bot token.
 
 The **User agent** setting defaults to **iPhone**. Desktop remains available as an option. New signups use the mobile/iPhone flow by default.
 
@@ -86,5 +88,5 @@ the extension keeps the browser cookies and retries with email. It does not clea
 
 ## Version
 
-Manifest: `2.0.0.9` (Chrome manifest versions cannot contain letters).
-UI label: `2.0 Beta 9`.
+Manifest: `2.0.0.10` (Chrome manifest versions cannot contain letters).
+UI label: `2.0 Beta 10`.

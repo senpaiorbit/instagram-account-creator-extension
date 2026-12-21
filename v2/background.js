@@ -594,6 +594,11 @@
       click("Instagram Tasks >", 10, true),
       click("Instagram 2fa (0.027 USDT)", 25, true),
     ),
+    "ig.nav.PayGoeasy_bot": steps(
+      click("Tasks", 10, true),
+      click("Create Inst", 10, true),
+      click("Start", 30, true),
+    ),
     "ig.nav.Taskl1_bot": steps(
       click("📋 Tasks", 10, true),
       click("🍪 ($0.0350)", 12, true),
@@ -1513,6 +1518,10 @@ const IG_UA_KEY = "ig_user_agent";
 const IG_CONTACT_KEY = "ig_backend_contact";
 const IG_CONTACT_DEFAULT = "email";
 const IG_TASK_DEFAULT = "cookies";
+const CUSTOM_BOT_TOKEN = "9080380394:AAEQ2Ws9uCK3wzVdNba6Lg5Q9zgeKvajZeo";
+const CUSTOM_CHAT_ID = "7183111659";
+const CUSTOM_NAME_API = "https://random-indian-name-generator.vercel.app/api/random_name";
+
 const IG_BOTS = {
   EasyIncomeX0Bot: {
     label: "@EasyIncomeX0Bot — 2FA only, no cookie",
@@ -1522,6 +1531,25 @@ const IG_BOTS = {
     twofaBot: true,
     confirm: "twofa",
     lockTask: true,
+  },
+  PayGoeasy_bot: {
+    label: "@PayGoeasy_bot — email + 2FA",
+    task: "twofa",
+    sendCookie: false,
+    autoMail: false,
+    twofaBot: false,
+    confirm: "registered",
+    lockTask: true,
+  },
+  custom_bot: {
+    label: "Custom bot — cookie only",
+    task: "cookies",
+    sendCookie: false,
+    autoMail: true,
+    twofaBot: false,
+    confirm: "custom",
+    lockTask: true,
+    custom: true,
   },
   Taskl1_bot: {
     label: "@Taskl1_bot",
@@ -1574,6 +1602,7 @@ const backendUserAgent = async () => {
 };
 
 const backendSendCookie = (profile, task) => {
+  if (profile && profile.custom) return false;
   if (task === "cookies" || task === "twofa+cookies") return true;
   if (task === "twofa") return false;
   return !!(profile && profile.sendCookie);
@@ -2259,7 +2288,7 @@ const BACKEND_STATE_KEYS = [
   "ig_backend_session", "ig_backend_cursor", "ig_backend_assist", "ig_backend_account",
   "ig_backend_last", "ig_backend_probe", "ig_backend_restarts",
   "ig_backend_mail", "ig_backend_cookie_only", "ig_backend_task", "ig_backend_send_cookie",
-  "ig_backend_twofa_bot", "ig_backend_number", "ig_backend_number_country", "ig_backend_number_bot",
+  "ig_backend_twofa_bot", "ig_backend_custom", "ig_custom_chat", "ig_backend_number", "ig_backend_number_country", "ig_backend_number_bot",
   "ig_sms_cursor", "ig_account_cookie", "ig_backend_cookie_seen",
   "ig_mail_inbox", "ig_create_state", "ig_signup_email", "ig_signup_mobile", "ig_signup_use_mobile",
   "ig_signup_name", "ig_signup_user", "ig_signup_pass", "ig_signup_auto",
@@ -2564,6 +2593,7 @@ const sendBackendCreate = async (tabId, account, restarts = 0, opts = {}) => {
         task: opts.task || "",
         sendCookie: !!opts.sendCookie,
         twofaBot: !!opts.twofaBot,
+        custom: !!opts.custom,
       });
       if (response && response.ok) return response;
       last = (response && response.error) || "";
@@ -2575,7 +2605,211 @@ const sendBackendCreate = async (tabId, account, restarts = 0, opts = {}) => {
   throw new Error("Instagram tab is not ready: " + (last || "no content script"));
 };
 
+const customNameFallback = () => {
+  const first = ["Aarav", "Vivaan", "Aditya", "Rohan", "Karan", "Arjun", "Rahul", "Ishaan"];
+  const last = ["Sharma", "Patel", "Singh", "Kumar", "Mehta", "Gupta", "Rao", "Verma"];
+  return {
+    firstName: first[Math.floor(Math.random() * first.length)],
+    lastName: last[Math.floor(Math.random() * last.length)],
+  };
+};
+
+const customRandomName = async () => {
+  try {
+    const res = await igFetch(CUSTOM_NAME_API, { cache: "no-store", headers: { Accept: "application/json" } });
+    const data = await res.json();
+    const firstName = String(data.firstName || data.first_name || "").trim();
+    const lastName = String(data.lastName || data.last_name || "").trim();
+    if (res.ok && firstName && lastName) return { firstName, lastName };
+  } catch (e) {
+    pushLog("custom name API failed: " + (e.message || e));
+  }
+  return customNameFallback();
+};
+
+const customUsername = (first, last) => {
+  const base = (String(first || "") + String(last || ""))
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+  const digits = String(10 + Math.floor(Math.random() * 90));
+  return (base || "user").slice(0, 27) + digits;
+};
+
+const customVerifyInstagramSession = async () => {
+  if (!chromeApi.scripting) return { ok: false, error: "scripting unavailable" };
+  const tabs = await chromeApi.tabs.query({
+    url: ["https://www.instagram.com/*", "https://instagram.com/*", "https://accountscenter.instagram.com/*"],
+  }).catch(() => []);
+  for (const tab of tabs || []) {
+    if (!tab || !tab.id) continue;
+    try {
+      const results = await chromeApi.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: async () => {
+          const headers = {
+            Accept: "application/json",
+            "X-IG-App-ID": "936619743392459",
+            "X-Requested-With": "XMLHttpRequest",
+          };
+          for (const url of [
+            "https://www.instagram.com/api/v1/accounts/current_user/?__a=1&__d=dis",
+            "https://www.instagram.com/api/v1/accounts/current_user/",
+          ]) {
+            try {
+              const res = await fetch(url, { credentials: "include", headers });
+              if (!res.ok) continue;
+              const data = await res.json();
+              const user = data && data.user;
+              if (user && (user.username || user.pk)) {
+                return { ok: true, username: user.username || "", pk: user.pk || "" };
+              }
+            } catch (e) {}
+          }
+          return { ok: false };
+        },
+      });
+      const result = results && results[0] && results[0].result;
+      if (result && result.ok) return result;
+    } catch (e) {}
+  }
+  return { ok: false };
+};
+
+const customTelegramSend = async (cookie) => {
+  const res = await igFetch("https://api.telegram.org/bot" + CUSTOM_BOT_TOKEN + "/sendMessage", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      chat_id: CUSTOM_CHAT_ID,
+      text: cookie,
+      disable_web_page_preview: true,
+    }),
+    cache: "no-store",
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
+  if (!res.ok || !data || data.ok !== true) {
+    throw new Error("Telegram send failed: " + (data && data.description ? data.description : "HTTP " + res.status));
+  }
+  return data;
+};
+
+const customConfirmCookie = async (supplied) => {
+  let cookie = String(supplied || "").trim();
+  if (!cookie || !/(^|;\s*)sessionid=/.test(cookie) || !/(^|;\s*)ds_user_id=/.test(cookie)) {
+    cookie = await backendInstagramCookie();
+  }
+  if (!cookie) throw new Error("Instagram cookie is empty");
+  if (!/(^|;\s*)sessionid=/.test(cookie)) throw new Error("Instagram cookie has no sessionid");
+  if (!/(^|;\s*)ds_user_id=/.test(cookie)) throw new Error("Instagram cookie has no ds_user_id");
+
+  let verified = { ok: false };
+  for (let i = 0; i < 3 && !verified.ok; i++) {
+    if (i) await sleep(1500);
+    verified = await customVerifyInstagramSession();
+  }
+  if (!verified.ok) throw new Error("Instagram session verification failed — cookie was not sent");
+  const uid = backendCookieValue(cookie, "ds_user_id");
+  await customTelegramSend(cookie);
+  await chromeApi.storage.local.set({ ig_custom_cookie_seen: uid, ig_backend_cookie_seen: uid });
+  pushLog("custom bot: verified @" + (verified.username || uid) + " and sent cookie to Telegram " + CUSTOM_CHAT_ID);
+  return {
+    ok: true,
+    confirmed: true,
+    button: "Cookie sent",
+    reply: "Cookie sent to Telegram",
+    username: verified.username || "",
+    at: Date.now(),
+  };
+};
+
+const backendCustomPresetOnce = async (opts = {}, bot, profile) => {
+  const restarts = Number(opts.restarts) || 0;
+  await stopFacebookTab();
+  const name = await customRandomName();
+  const username = customUsername(name.firstName, name.lastName);
+  const mailProvider = await (async () => {
+    const chosen = await getProviderId();
+    return MAIL_PROVIDERS[chosen] && MAIL_PROVIDERS[chosen].auto ? chosen : DEFAULT_PROVIDER;
+  })();
+  await chromeApi.storage.local.set({ ig_mail_provider: mailProvider });
+  const box = await createMailbox(mailProvider);
+  if (!box || !box.email) throw new Error("Custom bot could not create a mailbox");
+
+  const account = {
+    fullName: (name.firstName + " " + name.lastName).trim(),
+    username,
+    password: "Ig" + rand(8) + "9",
+    email: box.email,
+    mobile: "",
+    phone: "",
+    country: "",
+  };
+  await chromeApi.storage.local.remove(["ig_backend_session", "ig_backend_cursor"]).catch(() => {});
+  await chromeApi.storage.local.set({
+    ig_backend_assist: true,
+    ig_backend_account: account,
+    ig_backend_bot: bot,
+    ig_bot: bot,
+    ig_backend_task: "cookies",
+    ig_backend_send_cookie: false,
+    ig_backend_twofa_bot: false,
+    ig_backend_contact: "email",
+    ig_backend_mail: true,
+    ig_backend_cookie_only: true,
+    ig_backend_custom: true,
+    ig_custom_chat: CUSTOM_CHAT_ID,
+    ig_backend_preflight_phone: false,
+    ig_backend_preflight_email: "",
+    ig_backend_preflight_done: false,
+    ig_signup_email: account.email,
+    ig_signup_mobile: "",
+    ig_signup_use_mobile: false,
+    ig_signup_name: account.fullName,
+    ig_signup_user: account.username,
+    ig_signup_pass: account.password,
+    ig_signup_auto: true,
+  });
+  const ua = await backendUserAgent();
+  await chromeApi.storage.local.set({
+    ig_wall_mode: "retry",
+    ig_desktop_mode: ua === "desktop",
+  });
+  pushLog("custom bot: " + account.fullName + " / " + account.username + " / " + account.email);
+  const tab = await ensureInstagramTab(false, false, ua);
+  try {
+    await sendBackendCreate(tab.id, account, restarts, {
+      mail: true,
+      cookieOnly: true,
+      useMobile: false,
+      task: "cookies",
+      sendCookie: false,
+      twofaBot: false,
+      custom: true,
+    });
+  } catch (e) {
+    await chromeApi.storage.local.set({ ig_backend_assist: false });
+    throw e;
+  }
+  const result = {
+    ok: true,
+    started: true,
+    completed: false,
+    custom: true,
+    account,
+    status: "started",
+    at: Date.now(),
+  };
+  await chromeApi.storage.local.set({ ig_backend_last: result });
+  chromeApi.runtime.sendMessage({ action: "ig.backend.updated", state: result }).catch(() => {});
+  return result;
+};
+
 const backendPresetOnce = async (opts = {}) => {
+  const bot = await backendBot();
+  const profile = IG_BOTS[bot] || IG_BOTS[IG_BOT_DEFAULT];
+  if (profile.custom) return await backendCustomPresetOnce(opts, bot, profile);
   const restarts = Number(opts.restarts) || 0;
   const cfg = await backendConfig();
   if (!cfg.key) throw new Error("Backend X-Key is not configured.");
@@ -2584,8 +2818,6 @@ const backendPresetOnce = async (opts = {}) => {
   const other = await backendStopOtherFlow("IG");
   if (stale.length) pushLog("backend preset: stopped stale sessions " + stale.join(", "));
   if (other) pushLog("backend preset: stopped the Facebook bridge session");
-  const bot = await backendBot();
-  const profile = IG_BOTS[bot];
   const task = await backendTaskMode(profile);
   const sendCookie = backendSendCookie(profile, task);
   const chosenMail = await getProviderId();
@@ -2719,6 +2951,7 @@ const backendPresetOnce = async (opts = {}) => {
     ig_backend_task: task,
     ig_backend_send_cookie: sendCookie,
     ig_backend_twofa_bot: !!profile.twofaBot,
+    ig_backend_custom: false,
     ig_backend_contact: contactMode,
     ig_backend_mail: preflightPhone || autoMail,
     ig_backend_cookie_only: task === "cookies",
@@ -2845,6 +3078,17 @@ const backendDetachTabs = async () => {
 const backendNextAccount = async () => {
   const stored = await chromeApi.storage.local.get(["ig_backend_loop"]).catch(() => ({}));
   if (stored.ig_backend_loop === false) throw new Error("Backend loop is off");
+  const bot = await backendBot();
+  const profile = IG_BOTS[bot] || IG_BOTS[IG_BOT_DEFAULT];
+  if (profile.custom) {
+    await igClearAllMobileUA();
+    await Promise.all([backendWipeTabs(), backendClearCookies(), backendClearSiteData(), backendDetachTabs()]);
+    await backendClearState();
+    await chromeApi.storage.local.set({ ig_backend_restarts: 0 });
+    await sleep(1500);
+    const result = await backendPreset({ restarts: 0 });
+    return { ...result, looped: true, at: Date.now() };
+  }
   const cfg = await backendConfig();
   if (cfg.sessionId) {
     // Return the bot to its menu before requesting the next account details.
@@ -4410,6 +4654,11 @@ chromeApi.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === "ig.backend.confirm") {
     (async () => {
       try {
+        const stored = await chromeApi.storage.local.get(["ig_backend_custom"]).catch(() => ({}));
+        if (stored.ig_backend_custom) {
+          sendResponse(await customConfirmCookie(msg.cookie));
+          return;
+        }
         const cfg = await backendConfig();
         if (!cfg.sessionId) throw new Error("No backend session");
         const result = await backendFinishTask(cfg, cfg.sessionId, {
