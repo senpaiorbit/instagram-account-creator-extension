@@ -38,8 +38,17 @@ Select **Duck Mail** to use one of these four `@duck.com` aliases:
 - `draw-monthly-plaza@duck.com`
 - `quake-expand-bust@duck.com`
 - `nail-aloha-dice@duck.com`
+- `transfer-fog-tug@duck.com`
+- `channel-lapel-crop@duck.com`
+- `slam-stew-shape@duck.com`
+- `hypnoses-zit-cheek@duck.com`
+- `evade-clang-human@duck.com`
+- `poem-flick-march@duck.com`
+- `hurling-perm-wired@duck.com`
 
 The extension picks one at random for each new mailbox. All forwarded mail lands in `tanbirst1st1@uqu.me`, and the code reader polls that inbox, filters for the selected alias and Instagram mail, and extracts only a 6- or 8-digit confirmation code.
+
+If Instagram rejects a code, the retry keeps the existing browser cookies and rotates to a new Duck alias. It does not wipe the cookie jar for an invalid/expired code.
 
 ## 2FA
 
@@ -69,5 +78,5 @@ the extension keeps the browser cookies and retries with email. It does not clea
 
 ## Version
 
-Manifest: `2.0.0.7` (Chrome manifest versions cannot contain letters).
-UI label: `2.0 Beta 7`.
+Manifest: `2.0.0.8` (Chrome manifest versions cannot contain letters).
+UI label: `2.0 Beta 8`.

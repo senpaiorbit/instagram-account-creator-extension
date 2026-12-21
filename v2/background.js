@@ -664,6 +664,13 @@ const DUCK_ALIASES = [
   "draw-monthly-plaza@duck.com",
   "quake-expand-bust@duck.com",
   "nail-aloha-dice@duck.com",
+  "transfer-fog-tug@duck.com",
+  "channel-lapel-crop@duck.com",
+  "slam-stew-shape@duck.com",
+  "hypnoses-zit-cheek@duck.com",
+  "evade-clang-human@duck.com",
+  "poem-flick-march@duck.com",
+  "hurling-perm-wired@duck.com",
 ];
 
 const MAIL_PROVIDERS = {
@@ -2266,6 +2273,13 @@ const backendWipeTabs = async (opts = {}) => {
 };
 
 const backendClearSiteData = async (opts = {}) => {
+  if (opts.keepCookies) {
+    // Chrome's browsingData origins+cookies:false path can still drop cookies
+    // on some builds. Keep the cookie jar and let the content wipe clear
+    // localStorage/sessionStorage/IndexedDB instead.
+    pushLog("kept Instagram cookies; site storage is cleared by the content script");
+    return;
+  }
   try {
     await chromeApi.browsingData.remove(
       {
@@ -2276,18 +2290,14 @@ const backendClearSiteData = async (opts = {}) => {
         ],
       },
       {
-        cookies: !opts.keepCookies,
+        cookies: true,
         fileSystems: true,
         indexedDB: true,
         localStorage: true,
         webSQL: true,
       }
     );
-    pushLog(
-      opts.keepCookies
-        ? "cleared Instagram site storage (cookies and render cache kept)"
-        : "cleared Instagram cookies and site storage (render cache kept)"
-    );
+    pushLog("cleared Instagram cookies and site storage (render cache kept)");
   } catch (e) {
     pushLog("browsingData clear failed: " + (e.message || e));
   }
@@ -2315,6 +2325,48 @@ const backendClearCookies = async () => {
       } catch (e) {}
     }
   }
+};
+
+const backendSnapshotCookies = async () => {
+  try {
+    return await chromeApi.cookies.getAll({ domain: ".instagram.com" });
+  } catch (e) {
+    return [];
+  }
+};
+
+const backendRestoreMissingCookies = async (cookies) => {
+  if (!Array.isArray(cookies) || !cookies.length) return 0;
+  let current = [];
+  try { current = await chromeApi.cookies.getAll({ domain: ".instagram.com" }); } catch (e) {}
+  const present = new Set((current || []).map((c) => [c.domain, c.path, c.name].join("|")));
+  let restored = 0;
+  for (const cookie of cookies) {
+    if (!cookie || !cookie.name || cookie.value == null) continue;
+    const key = [cookie.domain, cookie.path, cookie.name].join("|");
+    if (present.has(key)) continue;
+    const host = String(cookie.domain || "www.instagram.com").replace(/^\./, "");
+    const details = {
+      url: "https://" + host + (cookie.path || "/"),
+      name: cookie.name,
+      value: cookie.value,
+      path: cookie.path || "/",
+      secure: !!cookie.secure,
+      httpOnly: !!cookie.httpOnly,
+    };
+    if (cookie.domain) details.domain = cookie.domain;
+    if (cookie.sameSite) details.sameSite = cookie.sameSite;
+    if (cookie.expirationDate) details.expirationDate = cookie.expirationDate;
+    try {
+      await chromeApi.cookies.set(details);
+      present.add(key);
+      restored++;
+    } catch (e) {
+      pushLog("cookie restore failed for " + cookie.name + ": " + (e.message || e));
+    }
+  }
+  if (restored) pushLog("restored " + restored + " kept Instagram cookie(s)");
+  return restored;
 };
 
 const backendStopSession = async (cfg) => {
@@ -2740,7 +2792,9 @@ const backendRestart = async (reason, opts = {}) => {
     count = 0;
   }
   pushLog("backend restart " + (count + 1) + "/20: " + (reason || "unknown error"));
+  const keptCookies = opts.keepCookies ? await backendSnapshotCookies() : [];
   await backendForce(opts);
+  if (keptCookies.length) await backendRestoreMissingCookies(keptCookies);
   await sleep(700);
   await chromeApi.storage.local.set({ ig_backend_restarts: count + 1 });
   const result = await backendPreset({
@@ -2749,6 +2803,7 @@ const backendRestart = async (reason, opts = {}) => {
     contactMode: opts.contactMode || "",
     newContact: !!opts.newContact,
   });
+  if (keptCookies.length) await backendRestoreMissingCookies(keptCookies);
   // A successful restart starts a fresh account, so the next wall gets a new budget.
   await chromeApi.storage.local.set({ ig_backend_restarts: 0 });
   return { ...result, restarted: true, restarts: count + 1, reason: reason || "" };

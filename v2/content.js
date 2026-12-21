@@ -2267,9 +2267,9 @@
     const codeRejected = /confirmation code rejected|email code was not accepted|invalid|incorrect|expired|not working/i.test(reason);
     const invalidCode = /confirmation code[^\n]*(?:invalid|expired|incorrect)|invalid or has expired|entered is invalid|code.*(?:invalid|expired)/i.test(reason);
     const unknownOnMobile = CREATE.useMobile && /unknown|page error|unexpected|failed to fetch/i.test(reason);
-    // The exact "invalid or expired" screen retries on the same cookie jar and
-    // switches to email. Other walls still start from a clean browser state.
-    const keepCookies = invalidCode;
+    // Any rejected email/SMS code retries on the same cookie jar with a new
+    // mailbox. Only non-code walls start from a clean browser state.
+    const keepCookies = codeRejected || invalidCode;
     const contactMode = invalidCode
       ? "email"
       : codeRejected
@@ -2280,11 +2280,9 @@
     }
     log("bot wall (" + reason + ") — attempt " + CREATE.attempts + "/" + max);
     UI && UI.status(
-      invalidCode
-        ? "🔄 Invalid code — attempt " + CREATE.attempts + "/" + max + ". Keeping cookies, retrying with email…"
-        : codeRejected
-          ? "🔄 Invalid code — attempt " + CREATE.attempts + "/" + max + ". Clearing cookies, getting a new contact…"
-          : "⚠️ Verification wall — attempt " + CREATE.attempts + "/" + max + ". Clearing data and retrying…",
+      codeRejected
+        ? "🔄 Invalid code — attempt " + CREATE.attempts + "/" + max + ". Keeping cookies, getting a new mailbox…"
+        : "⚠️ Verification wall — attempt " + CREATE.attempts + "/" + max + ". Clearing data and retrying…",
       "warn"
     );
     await persistCreate({ active: true, running: true, attempts: CREATE.attempts });
@@ -2304,13 +2302,11 @@
         (keepCookies ? " (cookies kept)" : " (cookies cleared)") +
         (contactMode ? " (contact: " + contactMode + ")" : ""));
       UI && UI.status(
-        invalidCode
-          ? "🔄 Invalid code — keeping cookies, retrying with email…"
-          : codeRejected
-            ? "🔄 Invalid code — clearing cookies, getting a new " + (CREATE.useMobile ? "number" : "mailbox") + "…"
-            : contactMode === "email"
-              ? "🔄 Unknown phone signup error — falling back to email…"
-              : "🔄 Backend retry — getting a new account…",
+        codeRejected
+          ? "🔄 Invalid code — keeping cookies, getting a new " + (CREATE.useMobile ? "number" : "mailbox") + "…"
+          : contactMode === "email"
+            ? "🔄 Unknown phone signup error — falling back to email…"
+            : "🔄 Backend retry — getting a new account…",
         "warn"
       );
       const restarted = await bgRetry("ig.backend.restart", {
@@ -3733,7 +3729,7 @@
     panel.innerHTML = `
       <div class="head">
         <span class="dot" id="dot"></span>
-        <span class="title">IG Cookie Creator 2.0 Beta 7</span>
+        <span class="title">IG Cookie Creator 2.0 Beta 8</span>
       </div>
       <button class="item" id="btn-create" type="button">
         <span class="ico">➕</span><span class="lbl">Create account</span><span class="tag" id="tag-create">NEW</span>
