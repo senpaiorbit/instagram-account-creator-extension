@@ -1452,7 +1452,8 @@ const IG_BOTS = {
 };
 
 const backendBot = async () => {
-  const r = await chromeApi.storage.local.get([IG_BOT_KEY]).catch(() => ({}));
+  const r = await chromeApi.storage.local.get([IG_BOT_KEY, IG_CONTACT_KEY]).catch(() => ({}));
+  if (!r[IG_CONTACT_KEY]) return IG_BOT_DEFAULT;
   const id = String(r[IG_BOT_KEY] || IG_BOT_DEFAULT).replace(/^@/, "");
   return IG_BOTS[id] ? id : IG_BOT_DEFAULT;
 };
@@ -2566,6 +2567,7 @@ const backendPresetOnce = async (opts = {}) => {
     ig_backend_assist: true,
     ig_backend_account: account,
     ig_backend_bot: bot,
+    ig_bot: bot,
     ig_backend_task: task,
     ig_backend_send_cookie: sendCookie,
     ig_backend_twofa_bot: !!profile.twofaBot,

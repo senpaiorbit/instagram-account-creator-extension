@@ -517,7 +517,8 @@ const loadBackend = async () => {
     ? BACKEND_DEFAULT_TWOFA
     : storedTwofa;
   const bot = r[K.backendBot];
-  $("backendBot").value = ["PayGoeasy_bot", "Taskl1_bot", "taskazk_bot"].includes(bot)
+  const upgraded = !r[K.backendContact];
+  $("backendBot").value = !upgraded && ["PayGoeasy_bot", "Taskl1_bot", "taskazk_bot"].includes(bot)
     ? bot : "PayGoeasy_bot";
   $("backendContact").value = r[K.backendContact] === "phone" ? "phone" : "email";
   $("backendTask").value = "auto";
