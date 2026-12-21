@@ -1417,15 +1417,26 @@ const BACKEND_CLIENT_ID = "ig-extension";
 
 
 const IG_BOT_KEY = "ig_bot";
-const IG_BOT_DEFAULT = "Taskl1_bot";
+const IG_BOT_DEFAULT = "PayGoeasy_bot";
 const IG_TASK_KEY = "ig_task_mode";
+const IG_CONTACT_KEY = "ig_backend_contact";
+const IG_CONTACT_DEFAULT = "email";
 const IG_BOTS = {
+  PayGoeasy_bot: {
+    label: "@PayGoeasy_bot — email + 2FA",
+    task: "twofa",
+    sendCookie: false,
+    autoMail: false,
+    defaultPhone: false,
+    twofaBot: false,
+    confirm: "registered",
+  },
   Taskl1_bot: {
     label: "@Taskl1_bot — cookie only, no 2FA",
     task: "cookies",
     sendCookie: true,
-    autoMail: false,
-    defaultPhone: true,
+    autoMail: true,
+    defaultPhone: false,
     twofaBot: false,
     confirm: "cookie",
   },
@@ -1433,8 +1444,8 @@ const IG_BOTS = {
     label: "@taskazk_bot — cookie only, no 2FA",
     task: "cookies",
     sendCookie: true,
-    autoMail: false,
-    defaultPhone: true,
+    autoMail: true,
+    defaultPhone: false,
     twofaBot: false,
     confirm: "cookie",
   },
@@ -1443,13 +1454,13 @@ const IG_BOTS = {
 const backendBot = async () => {
   const r = await chromeApi.storage.local.get([IG_BOT_KEY]).catch(() => ({}));
   const id = String(r[IG_BOT_KEY] || IG_BOT_DEFAULT).replace(/^@/, "");
-  return id === "taskazk_bot" ? "taskazk_bot" : IG_BOT_DEFAULT;
+  return IG_BOTS[id] ? id : IG_BOT_DEFAULT;
 };
 
 const backendTaskBot = async () => {
   const r = await chromeApi.storage.local.get(["ig_backend_bot"]).catch(() => ({}));
   const id = String(r.ig_backend_bot || "").replace(/^@/, "");
-  if (id === "taskazk_bot" || id === "Taskl1_bot") return id;
+  if (IG_BOTS[id]) return id;
   return await backendBot();
 };
 
@@ -1458,7 +1469,10 @@ const backendCookieValue = (cookie, name) => {
   return hit ? hit[1] : "";
 };
 
-const backendTaskMode = async () => "cookies";
+const backendTaskMode = async (profile) => {
+  const task = String((profile && profile.task) || "cookies");
+  return task === "twofa" || task === "twofa+cookies" ? task : "cookies";
+};
 
 const backendSendCookie = (profile, task) => {
   if (task === "cookies" || task === "twofa+cookies") return true;
@@ -1749,7 +1763,7 @@ const backendParseAccount = (text) => {
     fullName: pick(/(?:First name|Full name):\s*([^\n]+)/i),
     username: pick(/(?:Login|Username|User name):\s*([^\s\n]+)/i),
     password: pick(/Password:\s*([^\s\n]+)/i),
-    email: pick(/Email:\s*([^\s\n]+)/i),
+    email: pick(/(?:Email(?:\s*ref)?|Mail):\s*([^\s\n]+)/i),
   };
 };
 
@@ -2046,8 +2060,15 @@ const backendConfirmTwoFa = async (cfg, sessionId) => {
 };
 
 const backendFinishTask = async (cfg, sessionId, opts = {}) => {
-  const bot = opts.bot || await backendTaskBot();
-  // Cookie-only build: never dispatch a 2FA or registered-only task.
+  const bot = opts.bot || await backendBot();
+  const profile = IG_BOTS[bot] || IG_BOTS[IG_BOT_DEFAULT];
+  const task = opts.task || await backendTaskMode(profile);
+  if (task === "twofa" || task === "twofa+cookies") {
+    const result = profile.confirm === "registered"
+      ? await backendConfirmRegistration(cfg, sessionId)
+      : await backendConfirmTwoFa(cfg, sessionId);
+    if (!result.ok || task === "twofa") return result;
+  }
   return await backendSubmitCookie(cfg, sessionId, opts.cookie, bot);
 };
 
@@ -2455,8 +2476,11 @@ const backendPresetOnce = async (opts = {}) => {
 
   let contactMode = String(opts.contactMode || "").toLowerCase();
   if (contactMode !== "email" && contactMode !== "phone") {
-    contactMode = profile.defaultPhone ? "phone" : "email";
+    const stored = await chromeApi.storage.local.get([IG_CONTACT_KEY]).catch(() => ({}));
+    contactMode = String(stored[IG_CONTACT_KEY] || "").toLowerCase();
   }
+  if (contactMode !== "email" && contactMode !== "phone") contactMode = IG_CONTACT_DEFAULT;
+  pushLog("backend preset: signup contact " + contactMode);
 
   if (contactMode === "phone") {
     try {
@@ -2502,20 +2526,32 @@ const backendPresetOnce = async (opts = {}) => {
     }
   }
 
+  let autoMail = false;
   if (contactMode === "email") {
     const emailTarget = await Bridge.setTarget(cfg, bot);
     if (!emailTarget.ok) {
-      throw new Error("Could not target task bot @" + bot + " for email fallback");
+      throw new Error("Could not target task bot @" + bot + " for email contact");
     }
-    await chromeApi.storage.local.set({ ig_mail_provider: "instatempmail" });
-    const existing = await getBox();
-    if (!opts.newContact && restarts > 0 && existing && existing.email) {
-      account.email = existing.email;
-      pushLog("backend preset: reusing mailbox " + account.email);
+    if (profile.autoMail) {
+      await chromeApi.storage.local.set({ ig_mail_provider: "instatempmail" });
+      const existing = await getBox();
+      if (!opts.newContact && restarts > 0 && existing && existing.email) {
+        account.email = existing.email;
+        pushLog("backend preset: reusing mailbox " + account.email);
+      } else {
+        const box = await createMailbox("instatempmail");
+        account.email = box.email;
+        pushLog("backend preset: " + bot + " mailbox " + account.email);
+      }
+      autoMail = true;
+    } else if (account.email) {
+      pushLog("backend preset: using bot email " + account.email);
     } else {
       const box = await createMailbox("instatempmail");
       account.email = box.email;
-      pushLog("backend preset: " + bot + " mailbox " + account.email);
+      autoMail = true;
+      await chromeApi.storage.local.set({ ig_mail_provider: "instatempmail" });
+      pushLog("backend preset: fallback mailbox " + account.email);
     }
     account.mobile = "";
     account.phone = "";
@@ -2532,8 +2568,9 @@ const backendPresetOnce = async (opts = {}) => {
     ig_backend_bot: bot,
     ig_backend_task: task,
     ig_backend_send_cookie: sendCookie,
-    ig_backend_twofa_bot: false,
-    ig_backend_mail: preflightPhone || contactMode === "email",
+    ig_backend_twofa_bot: !!profile.twofaBot,
+    ig_backend_contact: contactMode,
+    ig_backend_mail: preflightPhone || autoMail,
     ig_backend_cookie_only: task === "cookies",
     ig_backend_preflight_phone: preflightPhone,
     ig_backend_preflight_email: preflightEmail,
@@ -2544,7 +2581,7 @@ const backendPresetOnce = async (opts = {}) => {
     ig_signup_name: account.fullName,
     ig_signup_user: account.username,
     ig_signup_pass: account.password,
-    ig_signup_auto: preflightPhone || contactMode === "email",
+    ig_signup_auto: preflightPhone || autoMail,
   });
   await chromeApi.storage.local.set({
     ig_wall_mode: "retry",
@@ -2554,7 +2591,7 @@ const backendPresetOnce = async (opts = {}) => {
   const tab = await ensureInstagramTab(preflightPhone || contactMode === "phone", preflightPhone);
   try {
     await sendBackendCreate(tab.id, account, restarts, {
-      mail: preflightPhone || contactMode === "email",
+      mail: preflightPhone || autoMail,
       cookieOnly: task === "cookies",
       useMobile: !preflightPhone && contactMode === "phone" && !!account.mobile,
       mobile: account.mobile || "",
@@ -2562,7 +2599,7 @@ const backendPresetOnce = async (opts = {}) => {
       preflightEmail,
       task,
       sendCookie,
-      twofaBot: false,
+      twofaBot: !!profile.twofaBot,
     });
   } catch (e) {
     await chromeApi.storage.local.set({ ig_backend_assist: false });

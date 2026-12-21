@@ -10,6 +10,7 @@ const K = {
   backendTwofa: "ig_backend_twofa",
   backendBot: "ig_bot",
   backendTask: "ig_task_mode",
+  backendContact: "ig_backend_contact",
   backendSession: "ig_backend_session",
   backendLast: "ig_backend_last",
 };
@@ -506,8 +507,8 @@ const renderProbe = (probe) => {
 
 const loadBackend = async () => {
   const r = await chrome.storage.local.get([
-    K.backendUrl, K.backendKey, K.backendTwofa, K.backendBot, K.backendTask, K.backendLast,
-    "ig_backend_probe", "ig_backend_loop",
+    K.backendUrl, K.backendKey, K.backendTwofa, K.backendBot, K.backendTask,
+    K.backendContact, K.backendLast, "ig_backend_probe", "ig_backend_loop",
   ]);
   const storedTwofa = String(r[K.backendTwofa] || "").trim();
   $("backendUrl").value = r[K.backendUrl] || BACKEND_DEFAULT_URL;
@@ -516,8 +517,10 @@ const loadBackend = async () => {
     ? BACKEND_DEFAULT_TWOFA
     : storedTwofa;
   const bot = r[K.backendBot];
-  $("backendBot").value = bot === "taskazk_bot" ? "taskazk_bot" : "Taskl1_bot";
-  $("backendTask").value = "cookies";
+  $("backendBot").value = ["PayGoeasy_bot", "Taskl1_bot", "taskazk_bot"].includes(bot)
+    ? bot : "PayGoeasy_bot";
+  $("backendContact").value = r[K.backendContact] === "phone" ? "phone" : "email";
+  $("backendTask").value = "auto";
   $("backendLoop").checked = r.ig_backend_loop !== false;
   renderBackend(r[K.backendLast] || null);
   renderProbe(r.ig_backend_probe || null);
@@ -529,7 +532,8 @@ const saveBackend = async () => {
     [K.backendKey]: $("backendKey").value.trim(),
     [K.backendTwofa]: $("backendTwofa").value.trim(),
     [K.backendBot]: $("backendBot").value,
-    [K.backendTask]: $("backendTask").value,
+    [K.backendTask]: "auto",
+    [K.backendContact]: $("backendContact").value === "phone" ? "phone" : "email",
   });
 };
 
@@ -537,7 +541,7 @@ $("backendRun").addEventListener("click", async () => {
   await saveBackend();
   const btn = $("backendRun");
   btn.disabled = true;
-  btn.textContent = "Running preset…";
+  btn.textContent = "Running task…";
   $("backendBadge").textContent = "running";
   $("backendBadge").className = "badge grey";
   $("backendStatus").textContent = "Getting the bot account info and starting the Instagram signup…";
@@ -550,7 +554,7 @@ $("backendRun").addEventListener("click", async () => {
   }
   renderBackend(result);
   btn.disabled = false;
-  btn.textContent = "Run cookie-only task";
+  btn.textContent = "Run task";
   if (result && result.ok && result.started) {
     setStatus("Preset started — account creation is running in Instagram.", "ok");
     log("Backend preset started for " + ((result.account && result.account.email) || "account"));
@@ -624,7 +628,7 @@ $("backendStop").addEventListener("click", async () => {
   }
 });
 
-for (const id of ["backendUrl", "backendKey", "backendTwofa", "backendBot", "backendTask"]) {
+for (const id of ["backendUrl", "backendKey", "backendTwofa", "backendBot", "backendContact", "backendTask"]) {
   $(id).addEventListener("change", async () => {
     await saveBackend();
   });

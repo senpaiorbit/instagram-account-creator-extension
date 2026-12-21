@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>IG Cookie Creator 2.0 Beta</title>
+<title>IG Cookie Creator 2.0 Beta 5</title>
 <style>
   :root {
     --bg: #0b0b0d;
@@ -332,14 +332,15 @@
 <header>
   <div class="logo" aria-hidden="true">IG</div>
   <div class="titles">
-    <h1>IG Cookie Creator 2.0 Beta</h1>
-    <div class="sub">mobile signup → fresh cookie → cookie bot</div>
+    <h1>IG Cookie Creator 2.0 Beta 5</h1>
+    <div class="sub">email signup → 2FA → cookie bot</div>
   </div>
 </header>
 
 <nav class="tabs">
   <button type="button" data-tab="create" class="active">Create</button>
   <button type="button" data-tab="mail">Mail</button>
+  <button type="button" data-tab="twofa">2FA</button>
   <button type="button" data-tab="log">Log</button>
 </nav>
 
@@ -436,19 +437,28 @@
       <div class="field">
         <label class="lbl" for="backendBot">Instagram task bot</label>
         <select id="backendBot">
-          <option value="Taskl1_bot" selected>@Taskl1_bot — cookie only, no 2FA</option>
+          <option value="PayGoeasy_bot" selected>@PayGoeasy_bot — email + 2FA</option>
+          <option value="Taskl1_bot">@Taskl1_bot — cookie only, no 2FA</option>
           <option value="taskazk_bot">@taskazk_bot — cookie only, no 2FA</option>
         </select>
-        <div class="hint">Cookie-only bots. If Instagram shows a captcha, solve it in the page; the flow waits and resumes.</div>
+        <div class="hint">@PayGoeasy_bot is the default: it supplies the email and handles 2FA. Cookie bots skip 2FA.</div>
+      </div>
+      <div class="field">
+        <label class="lbl" for="backendContact">Signup contact</label>
+        <select id="backendContact">
+          <option value="email" selected>Email — default</option>
+          <option value="phone">Mobile number — SMS panel</option>
+        </select>
+        <div class="hint">Email is the default because phone SMS may not arrive. @PayGoeasy_bot uses the email from the bot; cookie bots create a temp mailbox.</div>
       </div>
       <div class="field">
         <label class="lbl" for="backendTask">Task mode</label>
         <select id="backendTask">
-          <option value="cookies" selected>Cookie only — no 2FA</option>
+          <option value="auto" selected>Auto — PayGoeasy 2FA, cookie bots cookie-only</option>
         </select>
-        <div class="hint">Sends the fresh Instagram cookie to the pinned cookie bot. No 2FA.</div>
+        <div class="hint">The selected bot decides: @PayGoeasy_bot runs 2FA setup and Account registered, cookie bots receive the cookie.</div>
       </div>
-      <button class="btn btn-primary" id="backendRun">Run cookie-only task</button>
+      <button class="btn btn-primary" id="backendRun">Run task</button>
       <div class="btn-row">
         <button class="btn btn-ghost btn-sm" id="backendTest">Test connection</button>
         <button class="btn btn-ghost btn-sm" id="backendStop">Stop backend session</button>
@@ -574,7 +584,7 @@
   </section>
 
   <!-- ============ 2FA ============ -->
-  <section data-pane="twofa" style="display:none">
+  <section data-pane="twofa">
     <div class="card">
       <div class="card-head">
         <h2>Auto 2FA</h2>

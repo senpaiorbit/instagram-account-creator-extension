@@ -1140,8 +1140,8 @@
   };
 
   const runTwoFaSetup = async () => {
-    if (BACKEND.cookieOnly) {
-      log("2FA setup blocked: cookie-only mode");
+    if (BACKEND.active && BACKEND.cookieOnly) {
+      log("2FA setup blocked: cookie-only bot");
       return false;
     }
     if (TWOFA_SETUP.running || TWOFA_SETUP.finishing) return false;
@@ -1194,7 +1194,7 @@
   };
 
   const maybeResumeTwoFa = async () => {
-    if (BACKEND.cookieOnly) return;
+    if (BACKEND.active && BACKEND.cookieOnly) return;
     let st = null;
     try { st = (await chrome.storage.local.get(["ig_2fa_setup"])).ig_2fa_setup; } catch (e) {}
     if (!st || !st.active) return;
@@ -1759,6 +1759,13 @@
       pageText()
     );
 
+  const codeRejectedReason = () => {
+    const text = pageText();
+    const hit = text.match(/the confirmation code you entered is invalid or has expired[^.]*\.?/i) ||
+      text.match(/confirmation code[^.]{0,90}(?:invalid|expired)[^.]*\.?/i);
+    return "confirmation code rejected" + (hit ? ": " + hit[0] : "");
+  };
+
   /** Visible page error banners that should not stop the flow forever. */
   const pageUnknownError = () => {
     if (codeRejected()) return "";
@@ -2223,7 +2230,7 @@
    * start the wizard again. Gives up after `maxAttempts` (5 by default).
    */
   const retryCreateWithNewMail = async (reason, opts = {}) => {
-    if (CREATE.preflightEmail) {
+    if (CREATE.preflightEmail && !opts.skipPreflight) {
       const rejected = /confirmation code rejected|email code was not accepted|invalid|incorrect|expired|not working/i.test(reason);
       log("email preflight ended (" + reason + ") — " +
         (rejected ? "clearing cookies before the phone pass" : "keeping cookies for the phone pass"));
@@ -2255,20 +2262,27 @@
       return "stopped";
     }
 
-    // A rejected/expired code leaves a stale Instagram signup session behind.
-    // Clear the cookie jar so the next number or mailbox starts clean instead
-    // of reusing the invalid-code state.
     const codeRejected = /confirmation code rejected|email code was not accepted|invalid|incorrect|expired|not working/i.test(reason);
+    const invalidCode = /confirmation code[^\n]*(?:invalid|expired|incorrect)|invalid or has expired|entered is invalid|code.*(?:invalid|expired)/i.test(reason);
     const unknownOnMobile = CREATE.useMobile && /unknown|page error|unexpected|failed to fetch/i.test(reason);
-    const keepCookies = false;
-    const contactMode = codeRejected
-      ? (CREATE.useMobile ? "phone" : "email")
-      : (unknownOnMobile || !CREATE.useMobile ? "email" : "");
+    // The exact "invalid or expired" screen retries on the same cookie jar and
+    // switches to email. Other walls still start from a clean browser state.
+    const keepCookies = invalidCode;
+    const contactMode = invalidCode
+      ? "email"
+      : codeRejected
+        ? (CREATE.useMobile ? "phone" : "email")
+        : (unknownOnMobile || !CREATE.useMobile ? "email" : "");
+    if (invalidCode) {
+      try { await chrome.storage.local.set({ ig_backend_contact: "email" }); } catch (e) {}
+    }
     log("bot wall (" + reason + ") — attempt " + CREATE.attempts + "/" + max);
     UI && UI.status(
-      codeRejected
-        ? "🔄 Invalid code — attempt " + CREATE.attempts + "/" + max + ". Clearing cookies, getting a new contact…"
-        : "⚠️ Verification wall — attempt " + CREATE.attempts + "/" + max + ". Clearing data and retrying…",
+      invalidCode
+        ? "🔄 Invalid code — attempt " + CREATE.attempts + "/" + max + ". Keeping cookies, retrying with email…"
+        : codeRejected
+          ? "🔄 Invalid code — attempt " + CREATE.attempts + "/" + max + ". Clearing cookies, getting a new contact…"
+          : "⚠️ Verification wall — attempt " + CREATE.attempts + "/" + max + ". Clearing data and retrying…",
       "warn"
     );
     await persistCreate({ active: true, running: true, attempts: CREATE.attempts });
@@ -2288,11 +2302,13 @@
         (keepCookies ? " (cookies kept)" : " (cookies cleared)") +
         (contactMode ? " (contact: " + contactMode + ")" : ""));
       UI && UI.status(
-        codeRejected
-          ? "🔄 Invalid code — clearing cookies, getting a new " + (CREATE.useMobile ? "number" : "mailbox") + "…"
-          : contactMode === "email"
-            ? "🔄 Unknown phone signup error — falling back to email…"
-            : "🔄 Backend retry — getting a new account…",
+        invalidCode
+          ? "🔄 Invalid code — keeping cookies, retrying with email…"
+          : codeRejected
+            ? "🔄 Invalid code — clearing cookies, getting a new " + (CREATE.useMobile ? "number" : "mailbox") + "…"
+            : contactMode === "email"
+              ? "🔄 Unknown phone signup error — falling back to email…"
+              : "🔄 Backend retry — getting a new account…",
         "warn"
       );
       const restarted = await bgRetry("ig.backend.restart", {
@@ -2574,7 +2590,7 @@
           CREATE.codeRejectSince = 0;
           log("confirmation code rejected — restarting from the start");
           UI && UI.status("❌ Confirmation code rejected — restarting from the start…", "err");
-          const res = await retryCreateWithNewMail("confirmation code rejected", { force: true });
+          const res = await retryCreateWithNewMail(codeRejectedReason(), { force: true });
           CREATE.codeRestarting = false;
           return res;
         }
@@ -2662,7 +2678,7 @@
             if (await waitForPage(codeRejected, 8000, 250)) {
               log("confirmation code was rejected — restarting from the start");
               UI && UI.status("❌ Confirmation code rejected — restarting from the start…", "err");
-              return await retryCreateWithNewMail("confirmation code rejected", { force: true });
+              return await retryCreateWithNewMail(codeRejectedReason(), { force: true });
             }
             if (pageUnknownError()) {
               if (!CREATE.errorSince) CREATE.errorSince = Date.now();
@@ -2715,7 +2731,7 @@
           if (await waitForPage(codeRejected, 8000, 250)) {
             log("confirmation code was rejected after Next — restarting from the start");
             UI && UI.status("❌ Confirmation code rejected — restarting from the start…", "err");
-            return await retryCreateWithNewMail("confirmation code rejected", { force: true });
+            return await retryCreateWithNewMail(codeRejectedReason(), { force: true });
           }
           continue;
         }
@@ -2997,10 +3013,15 @@
         await persistCreate({ active: false, running: false, preflightEmail: false, postSignup: false });
         return;
       }
-      const rejected = pre === "preflight-rejected";
+      if (pre === "preflight-rejected") {
+        log("email preflight code invalid — keeping cookies and retrying with email");
+        return await retryCreateWithNewMail(
+          "confirmation code rejected: The confirmation code you entered is invalid or has expired.",
+          { force: true, skipPreflight: true }
+        );
+      }
       await switchToPhoneAfterEmail(
-        rejected ? "email code rejected" : pre === "preflight" ? "email attempt complete" : "email attempt ended",
-        { clearCookies: rejected }
+        pre === "preflight" ? "email attempt complete" : "email attempt ended"
       );
       return "navigating";
     }
@@ -3291,7 +3312,7 @@
           CREATE.codeRestarting = true;
           log("page check: confirmation code rejected >5s — restarting");
           UI && UI.status("❌ Confirmation code rejected — restarting from the start…", "err");
-          await retryCreateWithNewMail("confirmation code rejected", { force: true });
+          await retryCreateWithNewMail(codeRejectedReason(), { force: true });
           CREATE.codeRestarting = false;
           return;
         }
@@ -3710,7 +3731,7 @@
     panel.innerHTML = `
       <div class="head">
         <span class="dot" id="dot"></span>
-        <span class="title">IG Cookie Creator 2.0 Beta</span>
+        <span class="title">IG Cookie Creator 2.0 Beta 5</span>
       </div>
       <button class="item" id="btn-create" type="button">
         <span class="ico">➕</span><span class="lbl">Create account</span><span class="tag" id="tag-create">NEW</span>
@@ -4466,10 +4487,10 @@
         BACKEND.account = account;
         BACKEND.confirmed = false;
         BACKEND.mail = !!msg.mail;
-        BACKEND.cookieOnly = true;
-        BACKEND.task = "cookies";
-        BACKEND.sendCookie = true;
-        BACKEND.twofaBot = false;
+        BACKEND.task = String(msg.task || "cookies");
+        BACKEND.cookieOnly = BACKEND.task === "cookies";
+        BACKEND.sendCookie = !!msg.sendCookie;
+        BACKEND.twofaBot = !!msg.twofaBot;
         BACKEND.preflightPhone = !!msg.preflightPhone;
         BACKEND.preflightEmail = String(msg.preflightEmail || account.email || "").trim();
         BACKEND.preflightDone = false;
@@ -4516,6 +4537,7 @@
           ig_backend_cookie_only: BACKEND.task === "cookies",
           ig_backend_task: BACKEND.task,
           ig_backend_send_cookie: BACKEND.sendCookie,
+          ig_backend_twofa_bot: BACKEND.twofaBot,
           ig_backend_preflight_phone: BACKEND.preflightPhone,
           ig_backend_preflight_email: BACKEND.preflightEmail,
           ig_backend_preflight_done: false,
@@ -4661,10 +4683,10 @@
       BACKEND.active = !!b.ig_backend_assist;
       BACKEND.account = b.ig_backend_account || null;
       BACKEND.mail = !!b.ig_backend_mail;
-      BACKEND.cookieOnly = true;
-      BACKEND.task = "cookies";
-      BACKEND.sendCookie = true;
-      BACKEND.twofaBot = false;
+      BACKEND.task = String(b.ig_backend_task || "cookies");
+      BACKEND.cookieOnly = BACKEND.task === "cookies";
+      BACKEND.sendCookie = !!b.ig_backend_send_cookie;
+      BACKEND.twofaBot = !!b.ig_backend_twofa_bot;
       BACKEND.preflightPhone = !!b.ig_backend_preflight_phone;
       BACKEND.preflightEmail = String(b.ig_backend_preflight_email || "");
       BACKEND.preflightDone = !!b.ig_backend_preflight_done;
