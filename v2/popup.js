@@ -100,7 +100,7 @@ const secretParams = (raw, defaultDigits = 6) => {
 /* ---------------- mail ---------------- */
 
 let mailProviders = [];
-let mailState = { provider: "mailcx", auto: true, email: "", inbox: null };
+let mailState = { provider: "mailcx", auto: true, email: "", inboxEmail: "", inbox: null };
 
 const providerInfo = (id) => mailProviders.find((p) => p.id === id) || { id, label: id, short: id, auto: false };
 
@@ -150,10 +150,13 @@ const renderMail = () => {
 
   const codes = (mailState.inbox && mailState.inbox.codes) || [];
   const latest = codes.length ? codes[0] : null;
+  const forwarded = mailState.provider === "duckmail"
+    ? " Forwarded inbox: " + (mailState.inboxEmail || "tanbirst1st1@uqu.me") + "."
+    : "";
   $("mailStatus").textContent = info.auto
     ? (latest
-        ? "Latest code " + latest.code + " · " + new Date(latest.at).toLocaleTimeString()
-        : "Waiting for the first verification mail…")
+        ? "Latest code " + latest.code + " · " + new Date(latest.at).toLocaleTimeString() + forwarded
+        : "Waiting for the first verification mail…" + forwarded)
     : "Custom service selected: the floating menu asks you for every code.";
 
   $("mailNewBtn").disabled = !info.auto;
@@ -175,7 +178,7 @@ const refreshMail = async () => {
   try {
     const r = await chrome.runtime.sendMessage({ action: "ig.mail.state" });
     if (r && r.ok) {
-      mailState = { provider: r.provider, auto: r.auto, email: r.email || "", inbox: r.inbox || null };
+      mailState = { provider: r.provider, auto: r.auto, email: r.email || "", inboxEmail: r.inboxEmail || "", inbox: r.inbox || null };
     }
   } catch (e) { /* worker asleep */ }
   renderMail();

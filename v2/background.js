@@ -658,6 +658,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  *  mail providers
  * ------------------------------------------------------------------ */
 
+const DUCK_INBOX = "tanbirst1st1@uqu.me";
+const DUCK_ALIASES = [
+  "stand-sly-snowsuit@duck.com",
+  "draw-monthly-plaza@duck.com",
+  "quake-expand-bust@duck.com",
+  "nail-aloha-dice@duck.com",
+];
+
 const MAIL_PROVIDERS = {
   instatempmail: {
     id: "instatempmail",
@@ -688,6 +696,16 @@ const MAIL_PROVIDERS = {
     auto: true,
     kind: "api",
     inboxUrl: "https://mail.cx/",
+  },
+  duckmail: {
+    id: "duckmail",
+    label: "Duck Mail — @duck.com aliases → tanbirst1st1@uqu.me",
+    short: "duck.mail",
+    auto: true,
+    kind: "alias",
+    inboxUrl: "https://mail.cx/",
+    inboxEmail: DUCK_INBOX,
+    aliases: DUCK_ALIASES,
   },
   custom: {
     id: "custom",
@@ -748,6 +766,28 @@ const extractCodes = (text) => {
   const all = s.match(/\b\d{5,8}\b/g) || [];
   for (const c of all) if (!out.includes(c)) out.push(c);
   return out;
+};
+
+/** Instagram codes are 6 or 8 digits; keep phone numbers and other numbers out. */
+const extractInstagramCodes = (text) => {
+  const s = String(text || "");
+  const out = [];
+  const add = (code) => {
+    if (code && !out.includes(code)) out.push(code);
+  };
+  const subject = s.match(/(\d{6}|\d{8})\s+is your\s+(?:instagram\s+)?(?:(?:confirmation|verification|security|login)\s+)?code/i);
+  if (subject) add(subject[1]);
+  for (const re of [
+    /(?:instagram|confirmation|verification|security|login|otp)\b[^0-9]{0,60}(\d{6}|\d{8})\b/gi,
+    /(?:code|otp)\b[^0-9]{0,50}(\d{6}|\d{8})\b/gi,
+    /\b(\d{6}|\d{8})\b[^0-9]{0,50}(?:instagram|confirmation|verification|security|login|otp|code)/gi,
+  ]) {
+    for (const m of s.matchAll(re)) add(m[1]);
+  }
+  if (!out.length && /instagram|confirmation|verification|login|security|code|otp/i.test(s)) {
+    for (const m of s.matchAll(/\b(\d{6}|\d{8})\b/g)) add(m[1]);
+  }
+  return out.slice(0, 1);
 };
 
 const getProviderId = async () => {
@@ -1220,39 +1260,43 @@ const mailcxText = (value, depth = 0) => {
   if (typeof value === "string") return value;
   if (Array.isArray(value)) return value.map((item) => mailcxText(item, depth + 1)).join("\n");
   if (typeof value !== "object") return String(value);
-  const keys = ["subject", "from_name", "from_email", "preview_text", "text_body", "html_body", "text", "body", "html"];
+  const keys = ["subject", "from_name", "from_email", "to", "to_email", "recipient", "recipients", "delivered_to", "x_original_to", "email", "address", "preview_text", "text_body", "html_body", "text", "body", "html"];
   const parts = keys.map((key) => value[key]).filter(Boolean).map((item) => mailcxText(item, depth + 1));
   return parts.join("\n");
 };
 
 const MAILCX_CACHE = new Map();
 
-const mailcxInbox = async (email) => {
-  const cached = MAILCX_CACHE.get(email);
+const mailcxInbox = async (email, opts = {}) => {
+  const limit = Math.max(1, Math.min(40, Number(opts.limit) || 8));
+  const cacheKey = email + "|" + limit;
+  const cached = MAILCX_CACHE.get(cacheKey);
   const cacheTtl = cached && cached.messages.length ? 10000 : 3000;
   if (cached && Date.now() - cached.at < cacheTtl) return cached.messages;
 
   const data = await mailcxFetch("/v1/inbox/" + encodeURIComponent(email) + "?wait=0");
   const list = (Array.isArray(data.emails) ? data.emails : []).slice().sort((a, b) => {
     const score = (item) => /\b\d{5,8}\b.*\b(?:confirmation|verification|login|security)\b.*\bcode\b/i.test(String(item.subject || "")) ? 1 : 0;
-    return score(b) - score(a);
+    return score(b) - score(a) || (Date.parse(b.created_at || b.createdAt) || 0) - (Date.parse(a.created_at || a.createdAt) || 0);
   });
   const out = [];
-  for (const item of list.slice(0, 8)) {
+  for (const item of list.slice(0, limit)) {
     let text = mailcxText(item);
-    if (!extractCodes(text).length && item.id) {
+    const hasCode = opts.strict ? extractInstagramCodes(text).length : extractCodes(text).length;
+    if (!hasCode && item.id) {
       try {
         text += "\n" + mailcxText(await mailcxFetch("/v1/email/" + encodeURIComponent(item.id)));
       } catch (e) { /* keep preview */ }
     }
     out.push({
       from: item.from_email || item.from_name || "",
+      to: mailcxText(item.to || item.to_email || item.recipient || item.recipients || item.delivered_to || item.x_original_to || ""),
       subject: item.subject || "",
       text,
       at: Date.parse(item.created_at || item.createdAt) || 0,
     });
   }
-  MAILCX_CACHE.set(email, { at: Date.now(), messages: out });
+  MAILCX_CACHE.set(cacheKey, { at: Date.now(), messages: out });
   return out;
 };
 
@@ -1265,6 +1309,38 @@ const readInbox = async (providerOverride = "") => {
     const r = await chromeApi.storage.local.get([MK.inbox]);
     const prev = r[MK.inbox] || {};
     return { ok: true, provider, email: prev.email || "", codes: [], messages: [], manual: true };
+  }
+
+  if (provider === "duckmail") {
+    let box = await getBox();
+    if (!box || box.provider !== provider || !box.email) box = await createMailbox(provider);
+    const alias = String(box.email || "").toLowerCase();
+    const since = Number(box.since) || 0;
+    const sinceFloor = since ? since - 120000 : 0;
+    let messages = [];
+    try {
+      messages = await mailcxInbox(DUCK_INBOX, { limit: 30, strict: true });
+    } catch (e) {
+      const r = await chromeApi.storage.local.get([MK.inbox]);
+      const prev = r[MK.inbox] || {};
+      pushLog("Duck Mail forwarded inbox read failed (" + e.message + ") — keeping previous codes");
+      return { ok: true, provider, stale: true, codes: prev.codes || [], messages: prev.messages || [], email: alias, inboxEmail: DUCK_INBOX };
+    }
+    const hay = (m) => [m.from, m.to, m.subject, m.text].filter(Boolean).join("\n").toLowerCase();
+    const recent = messages.filter((m) => !sinceFloor || !m.at || m.at >= sinceFloor);
+    const aliasHits = recent.filter((m) => alias && hay(m).includes(alias));
+    const instagramHits = recent.filter((m) => /instagram/i.test(hay(m)) || extractInstagramCodes(hay(m)).length);
+    const pool = (aliasHits.length ? aliasHits : instagramHits.length ? instagramHits : recent)
+      .slice()
+      .sort((a, b) => (b.at || 0) - (a.at || 0));
+    const codes = [];
+    for (const m of pool) {
+      const subjectCodes = extractInstagramCodes(m.subject);
+      const messageCodes = subjectCodes.length ? subjectCodes : extractInstagramCodes(m.text);
+      for (const code of messageCodes) if (!codes.includes(code)) codes.push(code);
+    }
+    const state = await mergeInbox({ provider, email: alias, messages: pool, codes });
+    return { ok: true, ...state, inboxEmail: DUCK_INBOX };
   }
 
   if (provider === "instatempmail") {
@@ -1377,6 +1453,18 @@ const createMailbox = async (provider) => {
       codes: resp.codes || [],
     });
     return { ok: true, email: resp.email, provider };
+  }
+  if (provider === "duckmail") {
+    MAILCX_CACHE.clear();
+    const previous = await getBox();
+    const pool = DUCK_ALIASES.filter((email) => !previous || previous.email !== email);
+    const email = (pool.length ? pool : DUCK_ALIASES)[Math.floor(Math.random() * (pool.length || DUCK_ALIASES.length))];
+    await saveBox({ provider, email, alias: email, inboxEmail: DUCK_INBOX, since: Date.now() });
+    await chromeApi.storage.local.set({
+      [MK.inbox]: { provider, email, inboxEmail: DUCK_INBOX, codes: [], messages: [], updatedAt: Date.now() },
+    });
+    pushLog("Duck Mail alias: " + email + " → " + DUCK_INBOX);
+    return { ok: true, email, provider, inboxEmail: DUCK_INBOX };
   }
   if (provider === "tempmail") {
     const email = await tempTfNew();
@@ -4401,6 +4489,7 @@ chromeApi.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           provider,
           auto: !!(MAIL_PROVIDERS[provider] && MAIL_PROVIDERS[provider].auto),
           email: (box && box.email) || "",
+          inboxEmail: (MAIL_PROVIDERS[provider] && MAIL_PROVIDERS[provider].inboxEmail) || "",
           inbox: r[MK.inbox] || null,
         });
       } catch (e) {
@@ -4549,7 +4638,7 @@ chromeApi.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({ ok: true });
           return;
         }
-        const urls = { tempmail: "https://temp.tf/", mailtm: "https://mail.tm/", mailcx: "https://mail.cx/", custom: "" };
+        const urls = { tempmail: "https://temp.tf/", mailtm: "https://mail.tm/", mailcx: "https://mail.cx/", duckmail: "https://mail.cx/", custom: "" };
         const url = urls[provider];
         if (!url) { sendResponse({ ok: false, error: "nothing to open" }); return; }
         await chromeApi.tabs.create({ url });

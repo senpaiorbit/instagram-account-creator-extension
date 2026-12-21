@@ -211,6 +211,7 @@
     tempmail: { id: "tempmail", short: "temp.tf", auto: true },
     mailtm: { id: "mailtm", short: "mail.tm", auto: true },
     mailcx: { id: "mailcx", short: "mail.cx", auto: true },
+    duckmail: { id: "duckmail", short: "duck.mail", auto: true },
     custom: { id: "custom", short: "custom", auto: false },
   };
 
@@ -305,7 +306,8 @@
 
         if (!hit && !strictSince && Array.isArray(r.messages)) {
           const text = r.messages.map((m) => [m.subject, m.text].filter(Boolean).join("\n")).join("\n");
-          const m = text.match(/\b(\d{6}|\d{8})\b/);
+          const m = text.match(/(?:instagram|confirmation|verification|security|login|otp|code)[^0-9]{0,60}(\d{6}|\d{8})\b/i)
+            || text.match(/\b(\d{6}|\d{8})\b[^0-9]{0,60}(?:instagram|confirmation|verification|security|login|otp|code)/i);
           if (m && !USED_CODES.has(m[1])) hit = { code: m[1] };
         }
 
@@ -3731,7 +3733,7 @@
     panel.innerHTML = `
       <div class="head">
         <span class="dot" id="dot"></span>
-        <span class="title">IG Cookie Creator 2.0 Beta 6</span>
+        <span class="title">IG Cookie Creator 2.0 Beta 7</span>
       </div>
       <button class="item" id="btn-create" type="button">
         <span class="ico">➕</span><span class="lbl">Create account</span><span class="tag" id="tag-create">NEW</span>
