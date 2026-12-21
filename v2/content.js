@@ -1542,7 +1542,7 @@
     email: "",
     mobile: "",
     useMobile: false,
-    desktopMode: true,
+    desktopMode: false,
     metaSubmitted: false,
     metaSubmittedAt: 0,
     fullName: "Alex Morgan",
@@ -3133,7 +3133,7 @@
       email: st.email || "",
       mobile: st.mobile || "",
       useMobile: !!st.useMobile,
-      desktopMode: st.desktopMode !== false,
+      desktopMode: st.desktopMode === true,
       fullName: st.fullName || "Alex Morgan",
       username: st.username || "",
       password: st.password || "",
@@ -3729,7 +3729,7 @@
     panel.innerHTML = `
       <div class="head">
         <span class="dot" id="dot"></span>
-        <span class="title">IG Cookie Creator 2.0 Beta 8</span>
+        <span class="title">IG Cookie Creator 2.0 Beta 9</span>
       </div>
       <button class="item" id="btn-create" type="button">
         <span class="ico">➕</span><span class="lbl">Create account</span><span class="tag" id="tag-create">NEW</span>
@@ -4091,7 +4091,7 @@
 
     const renderDesktopMode = async () => {
       const r = await chrome.storage.local.get(["ig_desktop_mode"]).catch(() => ({}));
-      const on = r.ig_desktop_mode !== false;
+      const on = r.ig_desktop_mode === true;
       const btn = byId("btn-desktop");
       const tag = byId("tag-desktop");
       if (btn) btn.className = "item " + (on ? "on" : "off");
@@ -4118,7 +4118,7 @@
       CREATE.email = (r.ig_signup_email || "").trim();
       CREATE.mobile = String(r.ig_signup_mobile || "").replace(/\D/g, "");
       CREATE.useMobile = !!r.ig_signup_use_mobile && !!CREATE.mobile;
-      CREATE.desktopMode = r.ig_desktop_mode !== false;
+      CREATE.desktopMode = r.ig_desktop_mode === true;
       CREATE.fullName = (r.ig_signup_name || "Alex Morgan").trim();
       CREATE.username = (r.ig_signup_user || "").trim();
       CREATE.password = (r.ig_signup_pass || "").trim() || randomPassword();
@@ -4497,7 +4497,7 @@
         CREATE.mobile = mobile;
         CREATE.useMobile = !!msg.useMobile && !!mobile;
         const dm = await chrome.storage.local.get(["ig_desktop_mode"]);
-        CREATE.desktopMode = dm.ig_desktop_mode !== false;
+        CREATE.desktopMode = dm.ig_desktop_mode === true;
         CREATE.fullName = String(account.fullName || "Alex Morgan").trim();
         CREATE.username = String(account.username || "").trim();
         CREATE.password = String(account.password || "").trim() || randomPassword();
@@ -4579,7 +4579,7 @@
         CREATE.email = (msg.email || "").trim();
         CREATE.mobile = String(msg.mobile || "").replace(/\D/g, "");
         CREATE.useMobile = !!msg.useMobile && !!CREATE.mobile;
-        CREATE.desktopMode = msg.desktopMode !== false;
+        CREATE.desktopMode = msg.desktopMode === true;
         CREATE.fullName = (msg.fullName || "Alex Morgan").trim();
         CREATE.username = (msg.username || "").trim();
         CREATE.password = (msg.password || "").trim() || randomPassword();

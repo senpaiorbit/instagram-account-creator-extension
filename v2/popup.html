@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>IG Cookie Creator 2.0 Beta 8</title>
+<title>IG Cookie Creator 2.0 Beta 9</title>
 <style>
   :root {
     --bg: #0b0b0d;
@@ -331,7 +331,7 @@
         <span>Sign up with the mobile number and ask me for the SMS code</span>
       </label>
       <label class="checkline">
-        <input type="checkbox" id="suDesktop" checked>
+        <input type="checkbox" id="suDesktop">
         <span>Desktop mode — signup only; returns to mobile after signup</span>
       </label>
       <div class="field">
@@ -398,6 +398,7 @@
           <select id="backendBot">
             <option value="Taskl1_bot" selected>@Taskl1_bot</option>
             <option value="taskazk_bot">@taskazk_bot</option>
+            <option value="EasyIncomeX0Bot">@EasyIncomeX0Bot — 2FA only, no cookie</option>
           </select>
         </div>
         <div class="field">
@@ -408,6 +409,14 @@
             <option value="twofa">2FA — no cookie</option>
           </select>
         </div>
+      </div>
+      <div class="field">
+        <label class="lbl" for="backendUA">User agent</label>
+        <select id="backendUA">
+          <option value="iphone" selected>iPhone — default</option>
+          <option value="desktop">Desktop</option>
+        </select>
+        <div class="hint">iPhone is the default user agent for Instagram signup.</div>
       </div>
       <div class="row">
         <div class="field">

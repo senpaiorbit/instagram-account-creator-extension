@@ -10,6 +10,7 @@ const K = {
   backendTwofa: "ig_backend_twofa",
   backendBot: "ig_bot",
   backendTask: "ig_task_mode",
+  backendUA: "ig_user_agent",
   backendContact: "ig_backend_contact",
   backendSession: "ig_backend_session",
   backendLast: "ig_backend_last",
@@ -497,7 +498,7 @@ const renderProbe = (probe) => {
 const loadBackend = async () => {
   const r = await chrome.storage.local.get([
     K.backendUrl, K.backendKey, K.backendTwofa, K.backendBot, K.backendTask,
-    K.backendContact, K.backendLast, "ig_backend_probe", "ig_backend_loop",
+    K.backendUA, K.backendContact, K.backendLast, "ig_backend_probe", "ig_backend_loop",
   ]);
   const storedTwofa = String(r[K.backendTwofa] || "").trim();
   $("backendUrl").value = r[K.backendUrl] || BACKEND_DEFAULT_URL;
@@ -506,13 +507,23 @@ const loadBackend = async () => {
     ? BACKEND_DEFAULT_TWOFA
     : storedTwofa;
   const bot = r[K.backendBot];
-  $("backendBot").value = ["Taskl1_bot", "taskazk_bot"].includes(bot) ? bot : "Taskl1_bot";
+  $("backendBot").value = ["Taskl1_bot", "taskazk_bot", "EasyIncomeX0Bot"].includes(bot) ? bot : "Taskl1_bot";
   $("backendContact").value = r[K.backendContact] === "phone" ? "phone" : "email";
+  $("backendUA").value = r[K.backendUA] === "desktop" ? "desktop" : "iphone";
   $("backendTask").value = ["cookies", "twofa+cookies", "twofa"].includes(r[K.backendTask])
     ? r[K.backendTask] : "cookies";
+  renderBotTask();
   $("backendLoop").checked = r.ig_backend_loop !== false;
   renderBackend(r[K.backendLast] || null);
   renderProbe(r.ig_backend_probe || null);
+};
+
+const BOT_LOCKED_TASKS = { EasyIncomeX0Bot: "twofa" };
+
+const renderBotTask = () => {
+  const locked = BOT_LOCKED_TASKS[$("backendBot").value];
+  if (locked) $("backendTask").value = locked;
+  $("backendTask").disabled = !!locked;
 };
 
 const saveBackend = async () => {
@@ -522,6 +533,7 @@ const saveBackend = async () => {
     [K.backendTwofa]: $("backendTwofa").value.trim(),
     [K.backendBot]: $("backendBot").value,
     [K.backendTask]: $("backendTask").value,
+    [K.backendUA]: $("backendUA").value === "desktop" ? "desktop" : "iphone",
     [K.backendContact]: $("backendContact").value === "phone" ? "phone" : "email",
   });
 };
@@ -617,8 +629,9 @@ $("backendStop").addEventListener("click", async () => {
   }
 });
 
-for (const id of ["backendUrl", "backendKey", "backendTwofa", "backendBot", "backendContact", "backendTask"]) {
+for (const id of ["backendUrl", "backendKey", "backendTwofa", "backendBot", "backendContact", "backendTask", "backendUA"]) {
   $(id).addEventListener("change", async () => {
+    if (id === "backendBot") renderBotTask();
     await saveBackend();
   });
 }
@@ -846,7 +859,7 @@ const loadSignup = async () => {
   if (r[SU.email]) $("suEmail").value = r[SU.email];
   if (r[SU.mobile]) $("suMobile").value = r[SU.mobile];
   $("suUseMobile").checked = !!r[SU.useMobile];
-  $("suDesktop").checked = r[SU.desktop] !== false;
+  $("suDesktop").checked = r[SU.desktop] === true;
   syncSignupMode();
   if (r[SU.name]) $("suName").value = r[SU.name];
   if (r[SU.user]) $("suUser").value = r[SU.user];

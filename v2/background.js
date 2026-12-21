@@ -1509,10 +1509,20 @@ const BACKEND_CLIENT_ID = "ig-extension";
 const IG_BOT_KEY = "ig_bot";
 const IG_BOT_DEFAULT = "Taskl1_bot";
 const IG_TASK_KEY = "ig_task_mode";
+const IG_UA_KEY = "ig_user_agent";
 const IG_CONTACT_KEY = "ig_backend_contact";
 const IG_CONTACT_DEFAULT = "email";
 const IG_TASK_DEFAULT = "cookies";
 const IG_BOTS = {
+  EasyIncomeX0Bot: {
+    label: "@EasyIncomeX0Bot — 2FA only, no cookie",
+    task: "twofa",
+    sendCookie: false,
+    autoMail: true,
+    twofaBot: true,
+    confirm: "twofa",
+    lockTask: true,
+  },
   Taskl1_bot: {
     label: "@Taskl1_bot",
     task: "cookies",
@@ -1550,11 +1560,17 @@ const backendCookieValue = (cookie, name) => {
 };
 
 const backendTaskMode = async (profile) => {
+  if (profile && profile.lockTask && profile.task) return profile.task;
   const r = await chromeApi.storage.local.get([IG_TASK_KEY]).catch(() => ({}));
   const stored = String(r[IG_TASK_KEY] || "").toLowerCase();
   if (stored === "twofa" || stored === "twofa+cookies" || stored === "cookies") return stored;
   const fallback = String((profile && profile.task) || IG_TASK_DEFAULT);
   return fallback === "twofa" || fallback === "twofa+cookies" ? fallback : IG_TASK_DEFAULT;
+};
+
+const backendUserAgent = async () => {
+  const r = await chromeApi.storage.local.get([IG_UA_KEY]).catch(() => ({}));
+  return r[IG_UA_KEY] === "desktop" ? "desktop" : "iphone";
 };
 
 const backendSendCookie = (profile, task) => {
@@ -2504,7 +2520,7 @@ const instagramSignupUrl = async (useMobile = false) =>
     ? "https://www.instagram.com/accounts/signup/phone/"
     : "https://www.instagram.com/accounts/signup/email/";
 
-const ensureInstagramTab = async (useMobile = false, emailUrl = false) => {
+const ensureInstagramTab = async (useMobile = false, emailUrl = false, ua = "iphone") => {
   const signupUrl = await instagramSignupUrl(emailUrl ? false : useMobile);
   const tabs = await chromeApi.tabs.query({ url: "https://www.instagram.com/*" });
   let tab = (tabs || []).find((item) => item.id) || null;
@@ -2520,7 +2536,7 @@ const ensureInstagramTab = async (useMobile = false, emailUrl = false) => {
     }
   }
   if (!tab || !tab.id) throw new Error("Could not open an Instagram tab");
-  if (useMobile) {
+  if (useMobile || ua !== "desktop") {
     if (!igUaRules.has(tab.id)) {
       await igSetMobileUA(tab.id);
       // The first document was requested before the session rule existed.
@@ -2717,12 +2733,14 @@ const backendPresetOnce = async (opts = {}) => {
     ig_signup_pass: account.password,
     ig_signup_auto: preflightPhone || autoMail,
   });
+  const ua = await backendUserAgent();
+  const phoneSignup = preflightPhone || contactMode === "phone";
   await chromeApi.storage.local.set({
     ig_wall_mode: "retry",
-    ig_desktop_mode: preflightPhone ? false : contactMode === "email",
+    ig_desktop_mode: phoneSignup ? false : ua === "desktop",
   });
 
-  const tab = await ensureInstagramTab(preflightPhone || contactMode === "phone", preflightPhone);
+  const tab = await ensureInstagramTab(phoneSignup, preflightPhone, phoneSignup ? "iphone" : ua);
   try {
     await sendBackendCreate(tab.id, account, restarts, {
       mail: preflightPhone || autoMail,

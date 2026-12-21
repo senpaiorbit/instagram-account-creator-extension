@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "IG Cookie Creator 2.0 Beta",
-  "version": "2.0.0.8",
+  "version": "2.0.0.9",
   "description": "Single-page Instagram account creator with cookie-only, cookie+2FA, and 2FA-only task types.",
   "permissions": [
     "storage",

@@ -50,6 +50,14 @@ The extension picks one at random for each new mailbox. All forwarded mail lands
 
 If Instagram rejects a code, the retry keeps the existing browser cookies and rotates to a new Duck alias. It does not wipe the cookie jar for an invalid/expired code.
 
+## Instagram task bots
+
+- `@Taskl1_bot` — cookie only.
+- `@taskazk_bot` — cookie only, no 2FA.
+- `@EasyIncomeX0Bot` — **2FA only, no cookie**. Selecting it locks the task type to `2FA — no cookie` and uses the email/Duck mailbox for signup.
+
+The **User agent** setting defaults to **iPhone**. Desktop remains available as an option. New signups use the mobile/iPhone flow by default.
+
 ## 2FA
 
 The 2FA card holds the code source, authenticator secret, digits, key copy, Accounts Center shortcut, and manual setup button. In backend mode the wizard uses the bot for the extra email code and the authenticator one-time code.
@@ -78,5 +86,5 @@ the extension keeps the browser cookies and retries with email. It does not clea
 
 ## Version
 
-Manifest: `2.0.0.8` (Chrome manifest versions cannot contain letters).
-UI label: `2.0 Beta 8`.
+Manifest: `2.0.0.9` (Chrome manifest versions cannot contain letters).
+UI label: `2.0 Beta 9`.
