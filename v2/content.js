@@ -1550,6 +1550,7 @@
     codeTried: false,
     autoEmail: false,
     preflightEmail: false,
+    preflightRejected: false,
     attempts: 0,
     maxAttempts: 5,
     agreed: false,
@@ -2223,8 +2224,14 @@
    */
   const retryCreateWithNewMail = async (reason, opts = {}) => {
     if (CREATE.preflightEmail) {
-      log("email preflight ended (" + reason + ") — keeping cookies for the phone pass");
-      return "preflight";
+      const rejected = /confirmation code rejected|email code was not accepted|invalid|incorrect|expired|not working/i.test(reason);
+      log("email preflight ended (" + reason + ") — " +
+        (rejected ? "clearing cookies before the phone pass" : "keeping cookies for the phone pass"));
+      if (rejected) {
+        CREATE.preflightRejected = true;
+        await persistCreate({ preflightRejected: true });
+      }
+      return rejected ? "preflight-rejected" : "preflight";
     }
     CREATE.walls = (CREATE.walls || 0) + 1;
     await persistCreate({ walls: CREATE.walls });
@@ -2248,19 +2255,19 @@
       return "stopped";
     }
 
-    // A rejected/expired code must keep the browser cookie: Instagram may
-    // refuse to issue the original OTP again on a cleared session. Reuse the
-    // same cookie jar but request a brand-new phone number or mailbox.
+    // A rejected/expired code leaves a stale Instagram signup session behind.
+    // Clear the cookie jar so the next number or mailbox starts clean instead
+    // of reusing the invalid-code state.
     const codeRejected = /confirmation code rejected|email code was not accepted|invalid|incorrect|expired|not working/i.test(reason);
     const unknownOnMobile = CREATE.useMobile && /unknown|page error|unexpected|failed to fetch/i.test(reason);
-    const keepCookies = codeRejected;
+    const keepCookies = false;
     const contactMode = codeRejected
       ? (CREATE.useMobile ? "phone" : "email")
       : (unknownOnMobile || !CREATE.useMobile ? "email" : "");
     log("bot wall (" + reason + ") — attempt " + CREATE.attempts + "/" + max);
     UI && UI.status(
       codeRejected
-        ? "🔄 Invalid code — attempt " + CREATE.attempts + "/" + max + ". Keeping cookies, getting a new contact…"
+        ? "🔄 Invalid code — attempt " + CREATE.attempts + "/" + max + ". Clearing cookies, getting a new contact…"
         : "⚠️ Verification wall — attempt " + CREATE.attempts + "/" + max + ". Clearing data and retrying…",
       "warn"
     );
@@ -2278,11 +2285,11 @@
 
     if (BACKEND.active) {
       log("backend mode — force stop and request a new account" +
-        (keepCookies ? " (cookies kept)" : "") +
+        (keepCookies ? " (cookies kept)" : " (cookies cleared)") +
         (contactMode ? " (contact: " + contactMode + ")" : ""));
       UI && UI.status(
         codeRejected
-          ? "🔄 Invalid code — keeping cookies, getting a new " + (CREATE.useMobile ? "number" : "mailbox") + "…"
+          ? "🔄 Invalid code — clearing cookies, getting a new " + (CREATE.useMobile ? "number" : "mailbox") + "…"
           : contactMode === "email"
             ? "🔄 Unknown phone signup error — falling back to email…"
             : "🔄 Backend retry — getting a new account…",
@@ -2557,8 +2564,10 @@
         }
         if (codeRejected()) {
           if (CREATE.preflightEmail) {
-            log("email preflight code rejected — moving to the bot number with the same cookies");
-            return "preflight";
+            log("email preflight code rejected — moving to the bot number with a clean cookie jar");
+            CREATE.preflightRejected = true;
+            await persistCreate({ preflightRejected: true });
+            return "preflight-rejected";
           }
           if (CREATE.codeRestarting) return "navigating";
           CREATE.codeRestarting = true;
@@ -2694,8 +2703,14 @@
           if (!submitted) pressEnter(codeInput);
           await sleep(1500);
           if (CREATE.preflightEmail) {
-            log("email preflight code submitted — moving to the bot number with the same cookies");
-            return "preflight";
+            const rejected = codeRejected() || await waitForPage(codeRejected, 3000, 250);
+            log("email preflight code submitted — " +
+              (rejected ? "rejected, clearing cookies before the phone pass" : "accepted, keeping cookies for the phone pass"));
+            if (rejected) {
+              CREATE.preflightRejected = true;
+              await persistCreate({ preflightRejected: true });
+            }
+            return rejected ? "preflight-rejected" : "preflight";
           }
           if (await waitForPage(codeRejected, 8000, 250)) {
             log("confirmation code was rejected after Next — restarting from the start");
@@ -2862,11 +2877,12 @@
 
   /**
    * Email preflight is a deliberate warm-up: fill the email form, submit the
-   * email OTP, then return to the phone form on the same cookie jar. The bot
-   * number is only used after that first pass.
+   * email OTP, then return to the phone form. Accepted codes keep the cookie
+   * jar; rejected codes clear it before the bot number is used.
    */
-  const switchToPhoneAfterEmail = async (reason) => {
+  const switchToPhoneAfterEmail = async (reason, opts = {}) => {
     CREATE.preflightEmail = false;
+    CREATE.preflightRejected = false;
     BACKEND.preflightDone = true;
     CREATE.useMobile = true;
     CREATE.code = "";
@@ -2885,11 +2901,20 @@
     CREATE.postSignup = false;
     CREATE.autoEmail = false;
 
+    if (opts.clearCookies) {
+      log("email preflight rejected — clearing cookies before the bot-number pass");
+      UI && UI.status("🧹 Invalid email code — clearing cookies, then using the bot number…", "warn");
+      await wipeAccountData({ keepCookies: false });
+      USED_CODES.clear();
+      try { await chrome.storage.local.remove("ig_mail_inbox"); } catch (e) {}
+    }
+
     await persistCreate({
       active: true,
       running: true,
       useMobile: true,
       preflightEmail: false,
+      preflightRejected: false,
       codeTried: false,
       metaSubmitted: false,
       agreed: false,
@@ -2908,8 +2933,15 @@
       });
     } catch (e) {}
 
-    log("email preflight finished (" + reason + ") — keeping cookies and using the bot number " + CREATE.mobile);
-    UI && UI.status("↩️ Email step done — keeping cookies and continuing with the bot number…", "warn");
+    log("email preflight finished (" + reason + ") — " +
+      (opts.clearCookies ? "cookies cleared; using the bot number " : "keeping cookies; using the bot number ") +
+      CREATE.mobile);
+    UI && UI.status(
+      opts.clearCookies
+        ? "↩️ Email code rejected — cookies cleared. Continuing with the bot number…"
+        : "↩️ Email step done — keeping cookies and continuing with the bot number…",
+      "warn"
+    );
     if (!/\/accounts\/signup\/phone(\/|$|\?)/.test(location.pathname)) {
       location.href = signupUrl();
     } else {
@@ -2927,6 +2959,7 @@
 
     if (BACKEND.active && BACKEND.preflightPhone && !BACKEND.preflightDone && !CREATE.useMobile) {
       CREATE.preflightEmail = true;
+      CREATE.preflightRejected = false;
       CREATE.useMobile = false;
       CREATE.email = BACKEND.preflightEmail || CREATE.email;
       CREATE.code = "";
@@ -2942,6 +2975,7 @@
         running: true,
         useMobile: false,
         preflightEmail: true,
+        preflightRejected: false,
         codeTried: false,
         metaSubmitted: false,
         agreed: false,
@@ -2963,7 +2997,11 @@
         await persistCreate({ active: false, running: false, preflightEmail: false, postSignup: false });
         return;
       }
-      await switchToPhoneAfterEmail(pre === "preflight" ? "email attempt complete" : "email attempt ended");
+      const rejected = pre === "preflight-rejected";
+      await switchToPhoneAfterEmail(
+        rejected ? "email code rejected" : pre === "preflight" ? "email attempt complete" : "email attempt ended",
+        { clearCookies: rejected }
+      );
       return "navigating";
     }
 
@@ -3086,13 +3124,14 @@
       autoEmail: !!st.autoEmail ||
         (!st.useMobile && Mail.auto && (!st.email || st.email === Mail.email)),
       preflightEmail: !!st.preflightEmail,
+      preflightRejected: !!st.preflightRejected,
       attempts: st.attempts || 0,
       agreed: !!st.agreed,
       postSignup: pending,
     });
 
     if (CREATE.preflightEmail && BACKEND.preflightPhone && !BACKEND.preflightDone && !onSignupPage()) {
-      await switchToPhoneAfterEmail("email preflight left the signup page");
+      await switchToPhoneAfterEmail("email preflight left the signup page", { clearCookies: !!CREATE.preflightRejected });
       return;
     }
 
@@ -4445,6 +4484,7 @@
         CREATE.password = String(account.password || "").trim() || randomPassword();
         CREATE.autoEmail = !!msg.mail;
         CREATE.preflightEmail = false;
+        CREATE.preflightRejected = false;
         CREATE.code = "";
         CREATE.codeTried = false;
         CREATE.metaSubmitted = false;
@@ -4492,6 +4532,7 @@
           codeTried: false,
           autoEmail: CREATE.autoEmail,
           preflightEmail: false,
+          preflightRejected: false,
           agreed: false,
           postSignup: false,
           attempts: CREATE.attempts,

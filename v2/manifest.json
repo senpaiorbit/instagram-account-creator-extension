@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "IG Cookie Creator 2.0 Beta",
-  "version": "2.0.0.3",
+  "version": "2.0.0.4",
   "description": "Cookie-only Instagram account creator. Creates an account, captures a fresh session cookie, and sends it to the selected cookie bot.",
   "permissions": [
     "storage",

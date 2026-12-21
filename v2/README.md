@@ -7,7 +7,7 @@ Cookie-only Instagram account creator for Chrome MV3.
 1. Requests a task from `@Taskl1_bot` or `@taskazk_bot`.
 2. Gets the account details and a mobile number from the number panel, but does not use the number yet.
 3. Runs an email preflight: creates a temporary mailbox, fills the email signup form, waits for the email OTP, and submits it.
-4. Whether that OTP is accepted or rejected, keeps the same browser cookies and opens the phone signup with the saved bot number.
+4. If the email OTP is accepted, keeps the same browser cookies and opens the phone signup with the saved bot number. If it is rejected, clears the cookies first, then opens the phone signup with the saved number.
 5. Fetches the SMS OTP automatically and continues the normal signup flow.
 6. Captures a fresh Instagram cookie containing `sessionid` and `ds_user_id`.
 7. Sends the cookie to the pinned cookie bot and waits for explicit confirmation.
@@ -15,7 +15,7 @@ Cookie-only Instagram account creator for Chrome MV3.
 
 ## Invalid or rejected OTP
 
-The browser cookie is kept. During the email preflight, the extension always continues to the saved bot number after the email OTP attempt. If the phone OTP is rejected, it requests a new number and retries without clearing cookies. It never reuses the rejected contact.
+An accepted email OTP keeps the cookies. A rejected email OTP clears them before the phone pass. If the phone OTP is rejected, the extension clears the browser cookies, requests a new number, and retries. It never reuses the rejected contact.
 
 ## Not included
 
@@ -34,5 +34,5 @@ The browser cookie is kept. During the email preflight, the extension always con
 
 ## Version
 
-Manifest: `2.0.0.3` (Chrome manifest versions cannot contain letters).  
-UI label: `2.0 Beta 3`.
+Manifest: `2.0.0.4` (Chrome manifest versions cannot contain letters).  
+UI label: `2.0 Beta 4`.

@@ -4334,9 +4334,15 @@ chromeApi.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.action === "ig.clearCookies") {
-    backendClearCookies()
-      .then(() => sendResponse({ ok: true }))
-      .catch((e) => sendResponse({ ok: false, error: e.message }));
+    (async () => {
+      try {
+        await backendClearCookies();
+        await backendClearSiteData();
+        sendResponse({ ok: true });
+      } catch (e) {
+        sendResponse({ ok: false, error: e.message });
+      }
+    })();
     return true;
   }
 
